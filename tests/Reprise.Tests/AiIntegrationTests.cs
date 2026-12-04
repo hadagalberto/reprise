@@ -252,11 +252,12 @@ public sealed class AiIntegrationTests(ITestOutputHelper output)
         using var cassette = new TestCassette();
         var token = TestContext.Current.CancellationToken;
         string credential = "example-credential-" + "123456";
-        using (var record = new ChatClientBuilder(new SyntheticChat()).UseReprise(cassette.Pathname).Build())
+        using (var record = new ChatClientBuilder(new SyntheticChat())
+            .UseReprise(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record }).Build())
         {
-            // Without options the default Auto mode records the first call.
             Assert.Equal("reply " + credential, (await record.GetResponseAsync(Messages("hello", credential), ChatOptions("first"), token)).Text);
         }
+        // Without options the default Auto mode replays a recorded match, also when CI is true.
         using (var replay = new ChatClientBuilder(new SyntheticChat(offline: true)).UseReprise(cassette.Pathname).Build())
         {
             Assert.Equal("reply " + credential, (await replay.GetResponseAsync(Messages("hello", credential), ChatOptions("first"), token)).Text);
