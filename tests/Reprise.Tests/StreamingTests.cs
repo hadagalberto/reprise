@@ -77,6 +77,108 @@ public sealed class StreamingTests
             && bytes.AsSpan().SequenceEqual(SseCodec.Serialize(frames));
     }
 
+    private static readonly string[] SseLines =
+    [
+        "", "", "data: μ 🚀", "data", "data:", "data:  two spaces", "data:x:y", "Data: case-sensitive", "event: update", "event",
+        "event:", "id: one", "id", "id: bad\0id", "retry: 0012", "retry:7", "retry: 12a", "retry:", "retry: -1", ": comment",
+        ":", "unknown: value", "field-without-colon",
+    ];
+
+    [Property(MaxTest = 500)]
+    public bool ParsedFieldsMatchAReferenceWhatwgParser(byte[] choices, bool includeBom)
+    {
+        // The oracle below is a direct transcription of the WHATWG "Interpreting an event stream"
+        // steps over decoded text: https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        // Lines from a fixed vocabulary cover every field rule and are joined by CR, LF or CRLF.
+        // A CR ending followed by an LF-terminated blank line forms one CRLF ending, as the spec requires.
+        var wire = new StringBuilder(includeBom ? "﻿" : "");
+        string[] endings = ["\n", "\r", "\r\n"];
+        foreach (byte choice in choices)
+        {
+            wire.Append(SseLines[choice % SseLines.Length]).Append(endings[choice / SseLines.Length % endings.Length]);
+        }
+        if (choices.Length % 3 == 0)
+        {
+            wire.Append("data: unterminated");
+        }
+
+        string text = wire.ToString();
+        var frames = SseCodec.Parse(Encoding.UTF8.GetBytes(text));
+        var (events, retries) = ReferenceParse(text);
+        var actualEvents = frames.Where(frame => frame.Data is not null).Select(frame => (frame.Event!, frame.Data!, frame.Id!));
+        var actualRetries = frames.Select(frame => frame.Retry).Where(retry => retry is not null).Select(retry => retry!);
+        return events.SequenceEqual(actualEvents) && retries.SequenceEqual(actualRetries) &&
+            Encoding.UTF8.GetBytes(text).AsSpan().SequenceEqual(SseCodec.Serialize(frames));
+    }
+
+    private static (List<(string Type, string Data, string Id)> Events, List<string> Retries) ReferenceParse(string text)
+    {
+        var events = new List<(string, string, string)>();
+        var retries = new List<string>();
+        string data = "", type = "", idBuffer = "";
+        string? blockRetry = null;
+        int position = text.StartsWith('﻿') ? 1 : 0;
+        while (true)
+        {
+            // Lines end with CRLF, a lone LF or a lone CR. An unterminated final line is not a line.
+            int end = text.IndexOfAny(['\r', '\n'], position);
+            if (end < 0)
+            {
+                break;
+            }
+            string line = text[position..end];
+            position = end + (text[end] == '\r' && end + 1 < text.Length && text[end + 1] == '\n' ? 2 : 1);
+            if (line.Length == 0)
+            {
+                // Dispatch: the last event ID becomes the ID buffer, then an empty data buffer fires nothing.
+                if (blockRetry is not null)
+                {
+                    retries.Add(blockRetry);
+                    blockRetry = null;
+                }
+                if (data.Length != 0)
+                {
+                    events.Add((type.Length == 0 ? "message" : type, data[..^1], idBuffer));
+                }
+                data = "";
+                type = "";
+                continue;
+            }
+            if (line[0] == ':')
+            {
+                continue;
+            }
+            int colon = line.IndexOf(':', StringComparison.Ordinal);
+            string field = colon < 0 ? line : line[..colon];
+            string value = colon < 0 ? "" : line[(colon + 1)..];
+            if (value.StartsWith(' '))
+            {
+                value = value[1..];
+            }
+            switch (field)
+            {
+                case "event":
+                    type = value;
+                    break;
+                case "data":
+                    data += value + "\n";
+                    break;
+                case "id" when !value.Contains('\0', StringComparison.Ordinal):
+                    idBuffer = value;
+                    break;
+                // An empty value is not treated as a reconnection time, as in browsers.
+                case "retry" when value.Length != 0 && value.All(char.IsAsciiDigit):
+                    blockRetry = value.TrimStart('0') is { Length: > 0 } digits ? digits : "0";
+                    break;
+            }
+        }
+        if (blockRetry is not null)
+        {
+            retries.Add(blockRetry);
+        }
+        return (events, retries);
+    }
+
     [Fact]
     public void NdjsonIncludesBlankLinesAndPreservesWire()
     {
