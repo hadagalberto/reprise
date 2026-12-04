@@ -127,6 +127,14 @@ public sealed class SdkInteropTests
         Assert.DoesNotContain(recordCredential, disk, StringComparison.Ordinal);
         var entry = Assert.Single(JsonElement.Parse(disk).GetProperty("exchanges").EnumerateArray());
         Assert.Equal(kind, entry.GetProperty("response").GetProperty("body").GetProperty("kind").GetString());
+        if (kind == "sse" && profile == ProviderProfile.Gemini)
+        {
+            // LoopbackProvider frames Gemini events with CRLF. The cassette keeps the wire delimiters.
+            foreach (var frame in entry.GetProperty("response").GetProperty("body").GetProperty("sse").EnumerateArray())
+            {
+                Assert.EndsWith("\r\n\r\n", frame.GetProperty("wire").GetString(), StringComparison.Ordinal);
+            }
+        }
         using var replayHandler = new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay, Profile = profile });
         using var replay = new HttpClient(replayHandler, disposeHandler: false) { BaseAddress = address };
         Assert.Null(replayHandler.InnerHandler);

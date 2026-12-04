@@ -103,7 +103,8 @@ internal sealed class LoopbackProvider : IAsyncDisposable
         }
 
         context.Response.ContentType = fixture.Ndjson ? "application/x-ndjson" : "text/event-stream";
-        string delimiter = fixture.Ndjson ? "\n" : "\n\n";
+        bool gemini = path!.EndsWith(":streamGenerateContent", StringComparison.Ordinal);
+        string delimiter = fixture.Ndjson ? "\n" : gemini ? "\r\n\r\n" : "\n\n";
         foreach (string part in fixture.Stream)
         {
             await context.Response.WriteAsync(part + delimiter, token);

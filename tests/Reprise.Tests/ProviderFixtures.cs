@@ -13,16 +13,18 @@ internal static class ProviderFixtures
 
     public static readonly string[] ChatStream =
     [
-        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Check"},"finish_reason":null}]}""",
-        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{"content":"ing","tool_calls":[{"index":0,"id":"call_synthetic","type":"function","function":{"name":"lookup","arguments":"{\"code\":"}}]},"finish_reason":null}]}""",
-        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"LAB\"}"}}]},"finish_reason":null}]}""",
-        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
+        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Check"},"finish_reason":null}],"usage":null}""",
+        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{"content":"ing","tool_calls":[{"index":0,"id":"call_synthetic","type":"function","function":{"name":"lookup","arguments":"{\"code\":"}}]},"finish_reason":null}],"usage":null}""",
+        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"LAB\"}"}}]},"finish_reason":null}],"usage":null}""",
+        """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":null}""",
         """data: {"id":"chatcmpl_synthetic","object":"chat.completion.chunk","created":1700000000,"model":"synthetic-model","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}}""",
         "data: [DONE]",
     ];
 
     // https://platform.openai.com/docs/api-reference/responses/create
     // https://developers.openai.com/api/reference/resources/responses/streaming-events
+    // The text delta and done events carry a required logprobs list, and response.in_progress
+    // follows response.created: https://github.com/openai/openai-python/tree/main/src/openai/types/responses
     private const string OutputMessage = """
         {"type":"message","id":"msg_synthetic","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Checking","annotations":[]}]}
         """;
@@ -39,19 +41,20 @@ internal static class ProviderFixtures
     public static readonly string[] ResponseStream =
     [
         Event("response.created", $$"""{"type":"response.created","sequence_number":0,"response":{{InitialResponse}}}"""),
-        Event("response.output_item.added", """{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_synthetic","status":"in_progress","role":"assistant","content":[]}}"""),
-        Event("response.content_part.added", """{"type":"response.content_part.added","sequence_number":2,"item_id":"msg_synthetic","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}"""),
-        Event("response.output_text.delta", """{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_synthetic","output_index":0,"content_index":0,"delta":"Check"}"""),
-        Event("response.output_text.delta", """{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_synthetic","output_index":0,"content_index":0,"delta":"ing"}"""),
-        Event("response.output_text.done", """{"type":"response.output_text.done","sequence_number":5,"item_id":"msg_synthetic","output_index":0,"content_index":0,"text":"Checking"}"""),
-        Event("response.content_part.done", """{"type":"response.content_part.done","sequence_number":6,"item_id":"msg_synthetic","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Checking","annotations":[]}}"""),
-        Event("response.output_item.done", $$"""{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{{OutputMessage}}}"""),
-        Event("response.output_item.added", """{"type":"response.output_item.added","sequence_number":8,"output_index":1,"item":{"type":"function_call","id":"fc_synthetic","call_id":"call_synthetic","name":"lookup","arguments":"","status":"in_progress"}}"""),
-        Event("response.function_call_arguments.delta", """{"type":"response.function_call_arguments.delta","sequence_number":9,"item_id":"fc_synthetic","output_index":1,"delta":"{\"code\":"}"""),
-        Event("response.function_call_arguments.delta", """{"type":"response.function_call_arguments.delta","sequence_number":10,"item_id":"fc_synthetic","output_index":1,"delta":"\"LAB\"}"}"""),
-        Event("response.function_call_arguments.done", """{"type":"response.function_call_arguments.done","sequence_number":11,"item_id":"fc_synthetic","output_index":1,"arguments":"{\"code\":\"LAB\"}","name":"lookup"}"""),
-        Event("response.output_item.done", $$"""{"type":"response.output_item.done","sequence_number":12,"output_index":1,"item":{{FunctionCall}}}"""),
-        Event("response.completed", $$"""{"type":"response.completed","sequence_number":13,"response":{{Response}}}"""),
+        Event("response.in_progress", $$"""{"type":"response.in_progress","sequence_number":1,"response":{{InitialResponse}}}"""),
+        Event("response.output_item.added", """{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"type":"message","id":"msg_synthetic","status":"in_progress","role":"assistant","content":[]}}"""),
+        Event("response.content_part.added", """{"type":"response.content_part.added","sequence_number":3,"item_id":"msg_synthetic","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[]}}"""),
+        Event("response.output_text.delta", """{"type":"response.output_text.delta","sequence_number":4,"item_id":"msg_synthetic","output_index":0,"content_index":0,"delta":"Check","logprobs":[]}"""),
+        Event("response.output_text.delta", """{"type":"response.output_text.delta","sequence_number":5,"item_id":"msg_synthetic","output_index":0,"content_index":0,"delta":"ing","logprobs":[]}"""),
+        Event("response.output_text.done", """{"type":"response.output_text.done","sequence_number":6,"item_id":"msg_synthetic","output_index":0,"content_index":0,"text":"Checking","logprobs":[]}"""),
+        Event("response.content_part.done", """{"type":"response.content_part.done","sequence_number":7,"item_id":"msg_synthetic","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Checking","annotations":[]}}"""),
+        Event("response.output_item.done", $$"""{"type":"response.output_item.done","sequence_number":8,"output_index":0,"item":{{OutputMessage}}}"""),
+        Event("response.output_item.added", """{"type":"response.output_item.added","sequence_number":9,"output_index":1,"item":{"type":"function_call","id":"fc_synthetic","call_id":"call_synthetic","name":"lookup","arguments":"","status":"in_progress"}}"""),
+        Event("response.function_call_arguments.delta", """{"type":"response.function_call_arguments.delta","sequence_number":10,"item_id":"fc_synthetic","output_index":1,"delta":"{\"code\":"}"""),
+        Event("response.function_call_arguments.delta", """{"type":"response.function_call_arguments.delta","sequence_number":11,"item_id":"fc_synthetic","output_index":1,"delta":"\"LAB\"}"}"""),
+        Event("response.function_call_arguments.done", """{"type":"response.function_call_arguments.done","sequence_number":12,"item_id":"fc_synthetic","output_index":1,"arguments":"{\"code\":\"LAB\"}","name":"lookup"}"""),
+        Event("response.output_item.done", $$"""{"type":"response.output_item.done","sequence_number":13,"output_index":1,"item":{{FunctionCall}}}"""),
+        Event("response.completed", $$"""{"type":"response.completed","sequence_number":14,"response":{{Response}}}"""),
     ];
 
     // https://platform.openai.com/docs/api-reference/embeddings/create
@@ -74,6 +77,7 @@ internal static class ProviderFixtures
         Event("content_block_delta", """{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ing"}}"""),
         Event("content_block_stop", """{"type":"content_block_stop","index":0}"""),
         Event("content_block_start", """{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_synthetic","name":"lookup","input":{}}}"""),
+        Event("content_block_delta", """{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":""}}"""),
         Event("content_block_delta", """{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"code\":"}}"""),
         Event("content_block_delta", """{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"\"LAB\"}"}}"""),
         Event("content_block_stop", """{"type":"content_block_stop","index":1}"""),
@@ -83,6 +87,9 @@ internal static class ProviderFixtures
 
     // https://ai.google.dev/api/generate-content
     // https://ai.google.dev/gemini-api/docs/function-calling
+    // LoopbackProvider separates streamed Gemini events with CRLF. The official js-genai client
+    // splits frames on LF, CR and CRLF blank lines, so CRLF framing exercises those WHATWG line endings.
+    // https://github.com/googleapis/js-genai/blob/main/src/_api_client.ts
     public const string Gemini = """
         {"candidates":[{"content":{"role":"model","parts":[{"text":"Checking"},{"functionCall":{"name":"lookup","args":{"code":"LAB"}}}]},"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":7,"totalTokenCount":18},"modelVersion":"synthetic-model"}
         """;
