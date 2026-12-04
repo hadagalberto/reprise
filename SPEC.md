@@ -31,6 +31,8 @@ Record and Auto save responses after EOF or after headers when HTTP defines no b
 
 CI uses xUnit v3's native Microsoft.Testing.Platform runner and pins `coverlet.MTP` for coverage collection through that runner's test-host lifecycle. The coverage configuration measures the whole Reprise module, including generated serializer code, and allows instrumentation from PDBs even when source paths are mapped by deterministic builds. Each job validates its Cobertura line counts against the 90% minimum and fails if the report is missing or empty. [Coverlet Microsoft.Testing.Platform integration](https://github.com/coverlet-coverage/coverlet/blob/master/Documentation/Coverlet.MTP.Integration.md)
 
+Cassette format tests exercise both the generated optimized writer and stream serialization with a fresh serializer context. System.Text.Json can bypass the optimized writer for stream serialization after a large write, so recording tests alone leave coverage dependent on the order and size of cassette writes. [System.Text.Json source generation](https://learn.microsoft.com/dotnet/standard/serialization/system-text-json/source-generation)
+
 ## Providers (profiles)
 
 OpenAI (Chat Completions, Responses API, Embeddings, Realtime is out of scope — say so), Azure OpenAI, Anthropic Messages, Google Gemini (generateContent, streamGenerateContent), Ollama (/api/chat, /api/generate, NDJSON streaming), any OpenAI-compatible server. Each profile cites the provider's official API reference page for its streaming format and volatile fields.
