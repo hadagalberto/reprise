@@ -1,0 +1,31 @@
+#nullable enable
+Reprise.CassetteMissException
+Reprise.CassetteMissException.CassetteMissException() -> void
+Reprise.CassetteMissException.CassetteMissException(string! message) -> void
+Reprise.CassetteMissException.CassetteMissException(string! message, System.Exception! innerException) -> void
+Reprise.IRequestMatcher
+Reprise.IRequestMatcher.IsMatch(Reprise.RequestSnapshot! recorded, Reprise.RequestSnapshot! actual) -> bool
+Reprise.RepriseHandler
+Reprise.RepriseHandler.RepriseHandler(string! cassettePath, Reprise.RepriseOptions? options = null) -> void
+Reprise.RepriseMode
+Reprise.RepriseMode.Auto = 0 -> Reprise.RepriseMode
+Reprise.RepriseMode.Passthrough = 3 -> Reprise.RepriseMode
+Reprise.RepriseMode.Record = 1 -> Reprise.RepriseMode
+Reprise.RepriseMode.Replay = 2 -> Reprise.RepriseMode
+Reprise.RepriseOptions
+Reprise.RepriseOptions.AnyOrder.get -> bool
+Reprise.RepriseOptions.AnyOrder.init -> void
+Reprise.RepriseOptions.FailOnCi.get -> bool
+Reprise.RepriseOptions.FailOnCi.init -> void
+Reprise.RepriseOptions.IgnoredJsonProperties.get -> System.Collections.Generic.IReadOnlyCollection<string!>!
+Reprise.RepriseOptions.IgnoredJsonProperties.init -> void
+Reprise.RepriseOptions.Mode.get -> Reprise.RepriseMode
+Reprise.RepriseOptions.Mode.init -> void
+Reprise.RepriseOptions.RepriseOptions() -> void
+Reprise.RepriseOptions.RequestMatcher.get -> Reprise.IRequestMatcher?
+Reprise.RepriseOptions.RequestMatcher.init -> void
+Reprise.RequestSnapshot
+Reprise.RequestSnapshot.Body.get -> System.ReadOnlyMemory<byte>
+Reprise.RequestSnapshot.MediaType.get -> string?
+Reprise.RequestSnapshot.Method.get -> string!
+Reprise.RequestSnapshot.Url.get -> System.Uri!

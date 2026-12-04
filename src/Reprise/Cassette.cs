@@ -1,0 +1,173 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Reprise;
+
+internal sealed record Cassette(int FormatVersion, CassetteExchange[] Exchanges);
+internal sealed record CassetteExchange(CassetteRequest Request, CassetteResponse Response);
+
+internal sealed record CassetteRequest(
+    string Method, string Url, Dictionary<string, string[]> Headers, Dictionary<string, string[]> ContentHeaders, CassetteBody? Body = null)
+{
+    public RequestSnapshot Snapshot()
+    {
+        var contentType = CassetteHttp.GetContentType(ContentHeaders);
+        return new RequestSnapshot(Method, new Uri(Url, UriKind.Absolute), contentType?.MediaType,
+            Body?.ToBytes(contentType?.CharSet) ?? [], contentType?.CharSet,
+            ContentHeaders.Any(header => header.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
+                header.Value.Any(value => !value.Equals("identity", StringComparison.OrdinalIgnoreCase))));
+    }
+}
+
+internal sealed record CassetteResponse(
+    int StatusCode, string Version, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ReasonPhrase, Dictionary<string, string[]> Headers,
+    Dictionary<string, string[]> ContentHeaders, Dictionary<string, string[]> Trailers, CassetteBody Body)
+{
+    public HttpResponseMessage Replay(HttpRequestMessage request)
+    {
+        var content = new ByteArrayContent(Body.ToBytes(CassetteHttp.GetContentType(ContentHeaders)?.CharSet));
+        var response = new HttpResponseMessage((HttpStatusCode)StatusCode)
+        {
+            Version = System.Version.Parse(Version),
+            ReasonPhrase = ReasonPhrase,
+            RequestMessage = request,
+            Content = content,
+        };
+        CassetteHttp.ApplyHeaders(Headers, response.Headers);
+        CassetteHttp.ApplyHeaders(ContentHeaders, content.Headers, recalculateLength: Body.Kind == "json");
+        CassetteHttp.ApplyHeaders(Trailers, response.TrailingHeaders);
+        return response;
+    }
+}
+
+internal static class CassetteHttp
+{
+    public static Dictionary<string, string[]> CaptureHeaders(HttpHeaders? headers) =>
+        headers?.NonValidated.OrderBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(header => header.Key, header => header.Value.ToArray(), StringComparer.OrdinalIgnoreCase) ?? [];
+
+    public static void ApplyHeaders(Dictionary<string, string[]> headers, HttpHeaders destination, bool recalculateLength = false)
+    {
+        foreach (var (name, values) in headers)
+        {
+            if (!recalculateLength || !name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+            {
+                destination.TryAddWithoutValidation(name, values);
+            }
+        }
+    }
+
+    public static MediaTypeHeaderValue? GetContentType(Dictionary<string, string[]> headers)
+    {
+        foreach (var (name, values) in headers)
+        {
+            if (name.Equals("Content-Type", StringComparison.OrdinalIgnoreCase) &&
+                MediaTypeHeaderValue.TryParse(values.FirstOrDefault(), out var value))
+            {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    public static bool IsJson(string? mediaType) =>
+        string.Equals(mediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
+        mediaType?.EndsWith("+json", StringComparison.OrdinalIgnoreCase) == true;
+
+    public static bool IsText(string? mediaType) =>
+        mediaType?.StartsWith("text/", StringComparison.OrdinalIgnoreCase) == true ||
+        mediaType?.EndsWith("+xml", StringComparison.OrdinalIgnoreCase) == true ||
+        string.Equals(mediaType, "application/xml", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(mediaType, "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsEncoded(HttpContentHeaders? headers) =>
+        headers?.ContentEncoding.Any(encoding => !encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)) == true;
+}
+
+internal sealed record CassetteBody(
+    string Kind,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] JsonElement Json = default,
+    string? Text = null,
+    byte[]? Base64 = null,
+    SseFrame[]? Sse = null,
+    NdjsonLine[]? Ndjson = null)
+{
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    public static CassetteBody Capture(byte[] bytes, HttpContentHeaders? headers, bool parseStreams)
+    {
+        var contentType = headers?.ContentType;
+        var mediaType = contentType?.MediaType;
+        if (CassetteHttp.IsEncoded(headers))
+        {
+            return new CassetteBody("base64", Base64: bytes);
+        }
+
+        try
+        {
+            if (CassetteHttp.IsJson(mediaType))
+            {
+                var encoding = GetEncoding(contentType?.CharSet);
+                return new CassetteBody("json", Json: JsonElement.Parse(encoding.GetString(bytes)));
+            }
+            if (parseStreams && string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                return new CassetteBody("sse", Sse: SseCodec.Parse(bytes));
+            }
+            if (parseStreams && (string.Equals(mediaType, "application/x-ndjson", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(mediaType, "application/ndjson", StringComparison.OrdinalIgnoreCase)))
+            {
+                return new CassetteBody("ndjson", Ndjson: NdjsonCodec.Parse(bytes));
+            }
+            if (CassetteHttp.IsText(mediaType) || contentType?.CharSet is not null)
+            {
+                var encoding = GetEncoding(contentType?.CharSet);
+                string value = encoding.GetString(bytes);
+                if (bytes.AsSpan().SequenceEqual(encoding.GetBytes(value)))
+                {
+                    return new CassetteBody("text", Text: value);
+                }
+            }
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException or NotSupportedException)
+        {
+            // Unrecognized charsets and malformed declared formats still have reproducible wire bytes.
+        }
+
+        return new CassetteBody("base64", Base64: bytes);
+    }
+
+    public byte[] ToBytes(string? charset) => Kind switch
+    {
+        "json" => GetEncoding(charset).GetBytes(Json.GetRawText()),
+        "text" => GetEncoding(charset).GetBytes(Text!),
+        "base64" => Base64!,
+        "sse" => SseCodec.Serialize(Sse!),
+        "ndjson" => NdjsonCodec.Serialize(Ndjson!),
+        _ => throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture, $"Unknown cassette body kind '{Kind}'.")),
+    };
+
+    public static Encoding GetEncoding(string? charset)
+    {
+        charset = charset?.Trim('"');
+        return string.IsNullOrEmpty(charset)
+            ? StrictUtf8
+            : Encoding.GetEncoding(charset, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+    }
+}
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    WriteIndented = true,
+    NewLine = "\n",
+    MaxDepth = 128,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    RespectRequiredConstructorParameters = true,
+    RespectNullableAnnotations = true)]
+[JsonSerializable(typeof(Cassette))]
+internal sealed partial class CassetteJsonContext : JsonSerializerContext;

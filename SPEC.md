@@ -21,6 +21,14 @@ Libraries: `Reprise` (core), `Reprise.Extensions.AI`, `Reprise.Xunit` (xunit v3)
 - Redaction before anything is written: `Authorization`, `x-api-key`, `api-key`, `anthropic-*`/`openai-*` org/project headers, `Cookie`/`Set-Cookie`, keys in query strings, and user-supplied regex/JSONPath rules over bodies. Redaction is irreversible and happens before the cassette touches disk. Adversarial tests: a secret must never appear in any cassette byte, including inside base64 bodies, URL-encoded forms and multi-line SSE data.
 - Thread-safe; concurrent tests with separate cassettes; a cassette file is written atomically (write temp + rename) so a crashed test run never leaves a half-written cassette.
 
+## Milestone 1 decisions
+
+The initial HTTP core records synthetic traffic. Redaction, provider profiles, timed replay, integrations, CLI commands, SDK interop and Native AOT smoke coverage remain part of the project design for later milestones.
+
+Cassette v1 stores wire text beside parsed SSE and NDJSON data, with base64 for SSE frames containing malformed UTF-8. Parsed stream fields alone cannot represent distinctions such as comments, BOMs and delimiter choices. Replay uses the wire fields. NDJSON blank lines are retained and malformed NDJSON is recorded as opaque bytes. JSON payloads preserve their values and may be reformatted.
+
+Record and Auto save responses after EOF or after headers when HTTP defines no body. Abandoned response bodies cannot replace complete recordings. The handler serializes writes and preserves the start order of completed requests at the same insertion point. Use one recording handler per cassette path. Replay consumes the next exchange by default. Any-order replay consumes the earliest matching exchange among the remaining entries. Auto replay uses the exchanges present at session startup so a fresh recording cannot satisfy its own subsequent repeat. Ordered Auto inserts new exchanges before the next expected exchange so the updated cassette can replay the new call sequence. Volatile JSON property names apply at the top level until provider profiles define finer rules.
+
 ## Providers (profiles)
 
 OpenAI (Chat Completions, Responses API, Embeddings, Realtime is out of scope — say so), Azure OpenAI, Anthropic Messages, Google Gemini (generateContent, streamGenerateContent), Ollama (/api/chat, /api/generate, NDJSON streaming), any OpenAI-compatible server. Each profile cites the provider's official API reference page for its streaming format and volatile fields.

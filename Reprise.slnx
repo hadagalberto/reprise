@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Reprise/Reprise.csproj" />
+    <Project Path="src/Reprise.Extensions.AI/Reprise.Extensions.AI.csproj" />
+    <Project Path="src/Reprise.Xunit/Reprise.Xunit.csproj" />
+    <Project Path="src/Reprise.NUnit/Reprise.NUnit.csproj" />
+    <Project Path="src/Reprise.MSTest/Reprise.MSTest.csproj" />
+    <Project Path="src/Reprise.Cli/Reprise.Cli.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Reprise.Tests/Reprise.Tests.csproj" />
+  </Folder>
+</Solution>

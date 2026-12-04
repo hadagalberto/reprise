@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- Coverlet's MSBuild integration instruments the VSTest runner. -->
+    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <PackageReference Include="FsCheck.Xunit.v3" />
+    <PackageReference Include="coverlet.msbuild" PrivateAssets="all" />
+    <PackageReference Include="JsonSchema.Net" />
+    <ProjectReference Include="../../src/Reprise/Reprise.csproj" />
+    <None Include="../../schema/cassette.schema.json" Link="cassette.schema.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../README.md;../../README.pt-BR.md" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="ReadmeExample.cs" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
