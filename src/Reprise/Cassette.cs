@@ -16,8 +16,16 @@ internal sealed record CassetteRequest(
     public RequestSnapshot Snapshot()
     {
         var contentType = CassetteHttp.GetContentType(ContentHeaders);
+        byte[] body = Body?.ToBytes(contentType?.CharSet) ?? [];
+        bool encoded = CassetteHttp.IsEncoded(ContentHeaders);
+        if (encoded && ContentCoding.TryDecode(body, ContentHeaders, out var decoded))
+        {
+            // Older cassettes kept encoded request bodies. Live requests are compared after decoding.
+            body = decoded;
+            encoded = false;
+        }
         return new RequestSnapshot(Method, new Uri(Url, UriKind.Absolute), contentType?.MediaType,
-            Body?.ToBytes(contentType?.CharSet) ?? [], contentType?.CharSet, CassetteHttp.IsEncoded(ContentHeaders));
+            body, contentType?.CharSet, encoded);
     }
 }
 

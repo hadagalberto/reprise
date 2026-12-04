@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed compressed bodies: `gzip`, `deflate` and `br` content are decoded before redaction and matching instead of being omitted or compared as compressed bytes.
 - Enforced the 90% line coverage gate for every shipped library across the xUnit, NUnit and MSTest hosts.
 - Fixed test fixture names that depended on the machine's time zone for local `DateTime` rows, and named rows that contain NaN or infinities.
 - Added deterministic tests for parallel recording, concurrent replay and process termination during an atomic write.
