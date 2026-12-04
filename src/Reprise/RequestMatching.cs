@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Reprise;
@@ -32,6 +33,25 @@ internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonPrope
         }
 
         return recorded.Body.Span.SequenceEqual(actual.Body.Span);
+    }
+
+    // Locates the first difference in the same view of the bodies that matching uses, so fields
+    // excluded by the profile or IgnoredJsonProperties are never reported.
+    public string? DescribeBodyDifference(RequestSnapshot recorded, RequestSnapshot actual)
+    {
+        if (!recorded.IsContentEncoded && !actual.IsContentEncoded &&
+            CassetteHttp.IsJson(recorded.MediaType) && CassetteHttp.IsJson(actual.MediaType))
+        {
+            try
+            {
+                return BodyDifference.Json(ReadJson(recorded), ReadJson(actual));
+            }
+            catch (Exception error) when (error is JsonException or ArgumentException or NotSupportedException)
+            {
+                // Invalid JSON is described as bytes.
+            }
+        }
+        return BodyDifference.Bytes(recorded.Body.Span, actual.Body.Span);
     }
 
     private JsonElement ReadJson(RequestSnapshot request)
@@ -191,7 +211,7 @@ internal static class RequestDiff
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     public static CassetteMissException Miss(RequestSnapshot actual,
-        RequestSnapshot? closest, RequestDifference difference, string reason)
+        RequestSnapshot? closest, RequestDifference difference, string reason, string? bodyDifference = null)
     {
         var message = new StringBuilder()
             .Append("Cassette miss for ").Append(actual.Method).Append(' ').Append(Preview(actual.Url.AbsoluteUri))
@@ -208,6 +228,10 @@ internal static class RequestDiff
         if (!difference.Body)
         {
             AppendDifference(message, "body", PreviewBody(closest), PreviewBody(actual), matches: false);
+            if (bodyDifference is not null)
+            {
+                message.Append('\n').Append(bodyDifference);
+            }
         }
         if (difference.IsMatch)
         {
@@ -263,5 +287,148 @@ internal static class RequestDiff
         string text = value.Length > PreviewLimit ? value[..PreviewLimit] + "…" : value;
         return text.Replace("\r", "\\r", StringComparison.Ordinal)
             .Replace("\n", "\\n", StringComparison.Ordinal);
+    }
+}
+
+// Describes the first difference between two request bodies for miss diagnostics.
+internal static class BodyDifference
+{
+    private const int Before = 40;
+    private const int After = 80;
+    private const int ShortValue = 120;
+    private static readonly JsonWriterOptions DisplayOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    public static string? Json(JsonElement recorded, JsonElement actual) => Find(recorded, actual, "$");
+
+    public static string? Bytes(ReadOnlySpan<byte> recorded, ReadOnlySpan<byte> actual)
+    {
+        int offset = recorded.CommonPrefixLength(actual);
+        if (offset == recorded.Length && offset == actual.Length)
+        {
+            return null;
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"first body difference at byte offset {offset}") +
+            "\n- " + Window(recorded, offset) + "\n+ " + Window(actual, offset);
+    }
+
+    private static string? Find(JsonElement recorded, JsonElement actual, string path)
+    {
+        if (recorded.ValueKind == JsonValueKind.Object && actual.ValueKind == JsonValueKind.Object)
+        {
+            var names = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var property in recorded.EnumerateObject())
+            {
+                names.Add(property.Name);
+            }
+            foreach (var property in actual.EnumerateObject())
+            {
+                names.Add(property.Name);
+            }
+            foreach (string name in names)
+            {
+                string child = path + "[" + NameSelector(name) + "]";
+                bool inRecorded = recorded.TryGetProperty(name, out var left);
+                bool inActual = actual.TryGetProperty(name, out var right);
+                if (inRecorded != inActual)
+                {
+                    return "first body difference at " + child + ": present only in the " + (inRecorded ? "recorded" : "actual") + " request";
+                }
+                if (Find(left, right, child) is { } difference)
+                {
+                    return difference;
+                }
+            }
+            return null;
+        }
+        if (recorded.ValueKind == JsonValueKind.Array && actual.ValueKind == JsonValueKind.Array)
+        {
+            int count = Math.Min(recorded.GetArrayLength(), actual.GetArrayLength());
+            for (int i = 0; i < count; i++)
+            {
+                string child = path + "[" + i.ToString(CultureInfo.InvariantCulture) + "]";
+                if (Find(recorded[i], actual[i], child) is { } difference)
+                {
+                    return difference;
+                }
+            }
+            return recorded.GetArrayLength() == actual.GetArrayLength() ? null :
+                string.Create(CultureInfo.InvariantCulture,
+                    $"first body difference at {path}: recorded {Items(recorded.GetArrayLength())}, actual {Items(actual.GetArrayLength())}");
+        }
+        if (JsonElement.DeepEquals(recorded, actual))
+        {
+            return null;
+        }
+        if (recorded.ValueKind == JsonValueKind.String && actual.ValueKind == JsonValueKind.String)
+        {
+            string left = recorded.GetString()!;
+            string right = actual.GetString()!;
+            if (left.Length > ShortValue || right.Length > ShortValue)
+            {
+                int offset = left.AsSpan().CommonPrefixLength(right);
+                return string.Create(CultureInfo.InvariantCulture, $"first body difference at {path}, character offset {offset}") +
+                    "\n- " + Window(left, offset) + "\n+ " + Window(right, offset);
+            }
+        }
+        return "first body difference at " + path + "\n- " + Display(recorded) + "\n+ " + Display(actual);
+    }
+
+    private static string Items(int count) =>
+        count.ToString(CultureInfo.InvariantCulture) + (count == 1 ? " item" : " items");
+
+    // RFC 9535 §2.7: normalized paths use single-quoted name selectors.
+    private static string NameSelector(string name)
+    {
+        var builder = new StringBuilder("'");
+        foreach (char character in name)
+        {
+            _ = character switch
+            {
+                '\'' => builder.Append("\\'"),
+                '\\' => builder.Append("\\\\"),
+                '\b' => builder.Append("\\b"),
+                '\f' => builder.Append("\\f"),
+                '\n' => builder.Append("\\n"),
+                '\r' => builder.Append("\\r"),
+                '\t' => builder.Append("\\t"),
+                < ' ' => builder.Append(CultureInfo.InvariantCulture, $"\\u{(int)character:x4}"),
+                _ => builder.Append(character),
+            };
+        }
+        return builder.Append('\'').ToString();
+    }
+
+    private static string Display(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            return Quote(value.GetString()!);
+        }
+        string text = CassetteBody.CompactJson(value);
+        return text.Length > ShortValue ? text[..ShortValue] + "…" : text;
+    }
+
+    private static string Window(string value, int offset)
+    {
+        int start = Math.Max(0, offset - Before);
+        int end = Math.Min(value.Length, offset + After);
+        return (start > 0 ? "…" : "") + Quote(value[start..end]) + (end < value.Length ? "…" : "");
+    }
+
+    private static string Window(ReadOnlySpan<byte> value, int offset)
+    {
+        int start = Math.Max(0, offset - Before);
+        int end = Math.Min(value.Length, offset + After);
+        return (start > 0 ? "…" : "") + Quote(Encoding.UTF8.GetString(value[start..end])) + (end < value.Length ? "…" : "");
+    }
+
+    private static string Quote(string value)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, DisplayOptions))
+        {
+            writer.WriteStringValue(value);
+        }
+        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
     }
 }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed replay miss diagnostics for long bodies: the miss now names the first differing JSON path or byte offset with surrounding text instead of two identical truncated previews.
 - Fixed compressed bodies: `gzip`, `deflate` and `br` content are decoded before redaction and matching instead of being omitted or compared as compressed bytes.
 - Enforced the 90% line coverage gate for every shipped library across the xUnit, NUnit and MSTest hosts.
 - Fixed test fixture names that depended on the machine's time zone for local `DateTime` rows, and named rows that contain NaN or infinities.
