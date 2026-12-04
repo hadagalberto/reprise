@@ -29,6 +29,8 @@ Cassette v1 stores wire text beside parsed SSE and NDJSON data, with base64 for 
 
 Record and Auto save responses after EOF or after headers when HTTP defines no body. Abandoned response bodies cannot replace complete recordings. The handler serializes writes and preserves the start order of completed requests at the same insertion point. Use one recording handler per cassette path. Replay consumes the next exchange by default. Any-order replay consumes the earliest matching exchange among the remaining entries. Auto replay uses the exchanges present at session startup so a fresh recording cannot satisfy its own subsequent repeat. Ordered Auto inserts new exchanges before the next expected exchange so the updated cassette can replay the new call sequence. Volatile JSON property names apply at the top level until provider profiles define finer rules.
 
+CI collects coverage through Coverlet's VSTest data collector so coverage can be flushed before the runner shuts down the test host. Each runner checks the Reprise module's Cobertura line counts against the 90% minimum and fails if the report is missing or empty. [Coverlet's test host shutdown notes](https://github.com/coverlet-coverage/coverlet/blob/master/Documentation/KnownIssues.md#vstest-stops-process-execution-early)
+
 ## Providers (profiles)
 
 OpenAI (Chat Completions, Responses API, Embeddings, Realtime is out of scope — say so), Azure OpenAI, Anthropic Messages, Google Gemini (generateContent, streamGenerateContent), Ollama (/api/chat, /api/generate, NDJSON streaming), any OpenAI-compatible server. Each profile cites the provider's official API reference page for its streaming format and volatile fields.

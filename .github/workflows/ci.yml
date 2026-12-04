@@ -27,5 +27,27 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet build -warnaserror -c Release
       - run: dotnet format --verify-no-changes --no-restore
-      - run: dotnet test -c Release --no-build -p:CollectCoverage=true -p:Threshold=90 -p:ThresholdType=line -p:Include=[Reprise]* -p:CoverletOutputFormat=cobertura -p:CoverletOutput=../../artifacts/coverage/
+      - name: Run tests and enforce 90% line coverage
+        shell: pwsh
+        run: |
+          $results = Join-Path artifacts/coverage ([Guid]::NewGuid().ToString('N'))
+          dotnet test -c Release --no-build --collect "XPlat Code Coverage" --results-directory $results -- "DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Include=[Reprise]*"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $reports = @(Get-ChildItem -LiteralPath $results -Recurse -File -Filter coverage.cobertura.xml)
+          if ($reports.Count -ne 1) {
+            throw "Expected one Cobertura report, found $($reports.Count)."
+          }
+
+          [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Raw
+          $packages = @($report.SelectNodes('/coverage/packages/package'))
+          $covered = [int]$report.coverage.'lines-covered'
+          $total = [int]$report.coverage.'lines-valid'
+          if ($packages.Count -ne 1 -or $packages[0].name -cne 'Reprise' -or $total -le 0) {
+            throw "The Cobertura report contains no usable line counts for Reprise."
+          }
+          if (100L * $covered -lt 90L * $total) {
+            throw "Reprise line coverage was $covered of $total lines. Expected at least 90%."
+          }
+          Write-Output "Reprise line coverage: $covered of $total lines (at least 90%)."
       - run: dotnet pack -c Release --no-build

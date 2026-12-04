@@ -261,12 +261,14 @@ public sealed class HandlerTests
         using var writer = Create(cassette, RepriseMode.Record, (_, _) => Task.FromResult(Reply("replacement revision")));
         using (var reader = new FileStream(cassette.Pathname, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
         {
+            using var response = await writer.GetAsync(Address, HttpCompletionOption.ResponseHeadersRead, Cancellation);
+            using var body = await response.Content.ReadAsStreamAsync(Cancellation);
             // Windows can refuse replacement while the destination has an open handle.
             // Either outcome must leave this reader's original bytes intact.
-            var error = await Record.ExceptionAsync(() => GetAsync(writer));
+            var error = await Record.ExceptionAsync(() => body.CopyToAsync(Stream.Null, Cancellation));
             if (error is not null)
             {
-                Assert.True(OperatingSystem.IsWindows() && error is IOException or UnauthorizedAccessException, error.ToString());
+                Assert.True(OperatingSystem.IsWindows() && (error is IOException or UnauthorizedAccessException), error.ToString());
             }
             using var original = await JsonDocument.ParseAsync(reader, cancellationToken: Cancellation);
             Assert.Equal("first revision", original.RootElement.GetProperty("exchanges")[0]
@@ -278,20 +280,35 @@ public sealed class HandlerTests
         Assert.Equal("replacement revision", await GetAsync(replay));
     }
 
-    [Fact]
-    public async Task FailedReplacementRemovesTheTemporaryFileAndCanRetry()
+    [Theory]
+    [InlineData(HttpCompletionOption.ResponseContentRead)]
+    [InlineData(HttpCompletionOption.ResponseHeadersRead)]
+    public async Task FailedReplacementRemovesTheTemporaryFileAndCanRetry(HttpCompletionOption completion)
     {
         using var cassette = new TestCassette();
         Directory.CreateDirectory(cassette.Pathname);
         using var record = Create(cassette, RepriseMode.Record, (_, _) => Task.FromResult(Reply("retry")));
-        var error = await Record.ExceptionAsync(() => GetAsync(record, "/failed"));
-        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            using var response = await record.GetAsync(Address + "/failed", completion, Cancellation);
+            using var body = await response.Content.ReadAsStreamAsync(Cancellation);
+            await body.CopyToAsync(Stream.Null, Cancellation);
+        });
+        // File.Move can report an I/O or access error. HttpContent wraps IOException during buffering.
+        // https://learn.microsoft.com/dotnet/api/system.io.file.move?view=net-10.0
+        // https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Net.Http/src/System/Net/Http/HttpContent.cs#L3261-L3298
+        bool expected = completion == HttpCompletionOption.ResponseContentRead
+            ? error is UnauthorizedAccessException or HttpRequestException { InnerException: IOException }
+            : error is UnauthorizedAccessException or IOException;
+        Assert.True(expected, error?.ToString());
+        Assert.True(Directory.Exists(cassette.Pathname));
         Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(cassette.Pathname)!));
         Directory.Delete(cassette.Pathname);
 
         Assert.Equal("retry", await GetAsync(record, "/successful"));
         using var replay = Create(cassette, RepriseMode.Replay);
         Assert.Equal("retry", await GetAsync(replay, "/successful"));
+        await Assert.ThrowsAsync<CassetteMissException>(() => GetAsync(replay, "/failed"));
     }
 
     [Fact]
@@ -337,6 +354,26 @@ public sealed class HandlerTests
         using var result = await replay.SendAsync(next, Cancellation);
         Assert.Equal(127, result.Content.Headers.ContentLength);
         Assert.Empty(await result.Content.ReadAsByteArrayAsync(Cancellation));
+    }
+
+    [Fact]
+    public async Task FailedHeaderOnlyRecordingDisposesTheProviderResponse()
+    {
+        // RFC 9110 §15.3.5 specifies that a 204 response ends at the headers.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.5
+        using var cassette = new TestCassette();
+        Directory.CreateDirectory(cassette.Pathname);
+        using var body = new MemoryStream();
+        using var record = Create(cassette, RepriseMode.Record, (_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent) { Content = new StreamContent(body) }));
+
+        var error = await Record.ExceptionAsync(async () =>
+        {
+            using var response = await record.GetAsync(Address, HttpCompletionOption.ResponseHeadersRead, Cancellation);
+        });
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        Assert.False(body.CanRead);
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(cassette.Pathname)!));
     }
 
     [Fact]
