@@ -42,12 +42,67 @@ public sealed class CassetteTests(TestContext context)
         return miss;
     }
 
+
+    // The identity text of each row follows docs/test-frameworks.md. A local DateTime is a
+    // wall-clock value whose JSON form would otherwise carry the machine's UTC offset.
+    // IEEE 754 special values have no JSON number form (RFC 8259 section 6).
+    private static readonly Dictionary<string, (object Value, string Json)> Portable = new()
+    {
+        ["local"] = (new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Local), "\"2025-01-02T03:04:05 (local)\""),
+        ["nan"] = (double.NaN, "\"NaN\""),
+        ["object"] = (new Row(Zeta: 2, Alpha: "a"), "{\"Alpha\":\"a\",\"Zeta\":2}"),
+    };
+
+    public static IEnumerable<object[]> PortableRows() => Portable.Select(entry => new[] { entry.Key, entry.Value.Value });
+
+    [TestMethod]
+    [DynamicData(nameof(PortableRows))]
+    public void NamesRowsIndependentlyOfTimeZoneAndSpecialValues(string label, object row)
+    {
+        Assert.IsNotNull(row);
+        string identity = """["Reprise.MSTest.Tests.CassetteTests","NamesRowsIndependentlyOfTimeZoneAndSpecialValues",[""" +
+            "\"" + label + "\"," + Portable[label].Json + "]]";
+        string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))[..16];
+        Assert.AreEqual($"test-Reprise.MSTest.Tests.CassetteTests.NamesRowsIndependentlyOfTimeZoneAndSpecialValues-{hash}.json",
+            Path.GetFileName(Cassette.ForCurrentTest(context, "cassettes").Path));
+    }
+
+    [TestMethod]
+    [DataRow(typeof(string))]
+    public void RejectsRowsWithoutJsonRepresentation(Type row)
+    {
+        Assert.IsNotNull(row);
+        // System.Text.Json does not serialize System.Type instances.
+        Assert.ThrowsExactly<ArgumentException>(() => Cassette.ForCurrentTest(context, "cassettes"));
+    }
+
+    [TestMethod]
+    public void RequiresATestContextForARunningTest()
+    {
+        Assert.ThrowsExactly<ArgumentNullException>(() => Cassette.ForCurrentTest(null!, "cassettes"));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            Cassette.ForCurrentTest(new DiagnosticContext(context) { Name = null }, "cassettes"));
+    }
+
+    [TestMethod]
+    public void ReplacesCharactersOutsideThePortableFileNameSet()
+    {
+        // A nested class name contains '+', which becomes '_' in the readable prefix.
+        var renamed = new DiagnosticContext(context) { ClassName = "Synthetic.Outer+Inner" };
+        StringAssert.StartsWith(Path.GetFileName(Cassette.ForCurrentTest(renamed, "cassettes").Path),
+            "test-Synthetic.Outer_Inner.ReplacesCharactersOutsideThePortableFileNameSet-", StringComparison.Ordinal);
+    }
+
+    public sealed record Row(int Zeta, string Alpha);
+
     private sealed class DiagnosticContext(TestContext original) : TestContext
     {
         public string? Output { get; private set; }
         public override IDictionary<string, object?> Properties => original.Properties;
-        public override string FullyQualifiedTestClassName => original.FullyQualifiedTestClassName;
-        public override string TestName => original.TestName;
+        public string? ClassName { get; init; } = original.FullyQualifiedTestClassName;
+        public string? Name { get; init; } = original.TestName;
+        public override string FullyQualifiedTestClassName => ClassName!;
+        public override string TestName => Name!;
 
         public override void AddResultFile(string fileName) => original.AddResultFile(fileName);
         public override void DisplayMessage(MessageLevel level, string message) => original.DisplayMessage(level, message);
