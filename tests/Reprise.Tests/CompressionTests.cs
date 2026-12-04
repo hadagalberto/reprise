@@ -117,21 +117,25 @@ public sealed class CompressionTests
     public async Task UnsupportedOrMalformedEncodingsStillFailClosed()
     {
         // A body that cannot be decoded cannot be inspected, so body rules omit it.
-        byte[] notGzip = Encoding.UTF8.GetBytes("{\"value\":\"synthetic-secret\"}");
-        foreach (string coding in new[] { "gzip", "compress" })
+        byte[] plain = Encoding.UTF8.GetBytes("{\"value\":\"synthetic-secret\"}");
+        // The last row has a valid outer gzip layer around bytes that are not Brotli data.
+        foreach (var (coding, body) in new[]
+        {
+            ("gzip", plain), ("deflate", plain), ("br", plain), ("compress", plain), ("br, gzip", Encode(plain, "gzip")),
+        })
         {
             using var cassette = new TestCassette();
             var rules = new RedactionOptions { BodyRegexPatterns = ["synthetic-secret"] };
             using (var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
             {
-                InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(Compressed(notGzip, coding))),
+                InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(Compressed(body, coding))),
             }))
             {
-                Assert.Equal(notGzip, await record.GetByteArrayAsync(new Uri(Address), Token));
+                Assert.Equal(body, await record.GetByteArrayAsync(new Uri(Address), Token));
             }
             string disk = await File.ReadAllTextAsync(cassette.Pathname, Token);
             Assert.DoesNotContain("synthetic-secret", disk, StringComparison.Ordinal);
-            Assert.DoesNotContain(Convert.ToBase64String(notGzip), disk, StringComparison.Ordinal);
+            Assert.DoesNotContain(Convert.ToBase64String(body), disk, StringComparison.Ordinal);
         }
     }
 

@@ -56,7 +56,9 @@ internal static class ContentCoding
             }
             return true;
         }
-        catch (InvalidDataException)
+        // GZipStream and ZLibStream report corrupt input with InvalidDataException. BrotliStream
+        // reports it with InvalidOperationException ("Decoder ran into invalid data").
+        catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException)
         {
             decoded = bytes;
             return false;
