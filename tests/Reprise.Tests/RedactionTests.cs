@@ -1,0 +1,307 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using FsCheck.Xunit;
+using Xunit;
+
+namespace Reprise.Tests;
+
+public sealed class RedactionTests
+{
+    private const string Address = "https://api.example.test/v1";
+    private const string Mask = "[REDACTED]";
+
+    [Property(MaxTest = 50)]
+    public async Task SecretNeverReachesCassetteOrReplay(byte[] suffix)
+    {
+        for (int variant = 0; variant < 11; variant++)
+        {
+            await CheckWireRepresentation(suffix, variant);
+        }
+    }
+
+    private static async Task CheckWireRepresentation(byte[] suffix, int variant)
+    {
+        // The input token is the oracle. Check the file, the replay, and every base64 body
+        // representation. RFC 4648 §4 and §5 define the reversible encodings.
+        // https://www.rfc-editor.org/rfc/rfc4648.html
+        string secret = "SyntheticMark" + Convert.ToHexString(suffix) + "End";
+        string base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(secret));
+        string base64Url = base64.TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string escaped = string.Concat(secret.Select(c => $"%{(int)c:X2}"));
+        string jsonEscaped = string.Concat(secret.Select(c => $"\\u{(int)c:X4}"));
+        int half = secret.Length / 2;
+        (string media, byte[] payload, string expected) = variant switch
+        {
+            0 => ("application/json", Utf8($$"""{"value":"{{jsonEscaped}}","keep":42}"""), $$"""{"value":"{{Mask}}","keep":42}"""),
+            1 => ("application/octet-stream", Utf8("value=" + secret), "value=" + Mask),
+            2 => ("application/octet-stream", Utf8(base64), Convert.ToBase64String(Utf8(Mask))),
+            3 => ("application/x-www-form-urlencoded", Utf8("keep=a+b&value=" + escaped),
+                "keep=a+b&value=%5BREDACTED%5D"),
+            4 => ("text/event-stream", Utf8($"\uFEFF: {secret}\rid: {secret}\r\ndata: {secret[..half]}\rdata:{secret[half..]}\n\n"),
+                $"\uFEFF: {Mask}\rid: {Mask}\r\ndata: {Mask}\n\n"),
+            5 => ("application/octet-stream", [0xff, .. Utf8(secret)], ""),
+            6 => ("application/x-ndjson", Utf8($$"""{"value":"{{jsonEscaped}}"}""" + "\r\n\n"), $$"""{"value":"{{Mask}}"}""" + "\r\n\n"),
+            7 => ("application/json", Utf8($$"""{"copy":"{{base64Url}}"}"""),
+                $$"""{"copy":"{{(base64Url.Length % 4 == 0 ? Convert.ToBase64String(Utf8(Mask)) : Convert.ToBase64String(Utf8(Mask)).TrimEnd('='))}}"}"""),
+            8 => ("text/event-stream", Utf8($"data: {secret}"), $"data: {Mask}"),
+            9 => ("application/octet-stream", Utf8(Convert.ToBase64String([0xff, .. Utf8(secret), 0xfe])), Convert.ToBase64String(Utf8(Mask))),
+            _ => ("text/event-stream", Utf8($"data: {base64[..4]}\ndata: {base64[4..]}\n\n"), $"data: {Mask}\n\n"),
+        };
+        var token = TestContext.Current.CancellationToken;
+        using var cassette = new TestCassette();
+        var rules = new RedactionOptions
+        {
+            BodyRegexPatterns = ["SyntheticMark[0-9A-F]*End"],
+            HeaderNames = ["x-internal"],
+            QueryKeys = ["session"],
+        };
+        string target = Address + "?%73ession=" + escaped + "&SESSION=" + secret + "&keep=ok";
+        using (var handler = new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules }))
+        {
+            handler.InnerHandler = new HandlerTests.FakeProvider(async (message, ct) =>
+            {
+                Assert.Contains(secret, message.RequestUri!.Query, StringComparison.Ordinal);
+                Assert.Equal(secret, Assert.Single(message.Headers.GetValues("authorization")));
+                Assert.Equal(payload, await message.Content!.ReadAsByteArrayAsync(ct));
+                var reply = new HttpResponseMessage(HttpStatusCode.OK) { Content = Content(payload, media) };
+                Assert.True(reply.Headers.TryAddWithoutValidation("Set-Cookie", "x=" + secret));
+                Assert.True(reply.Content.Headers.TryAddWithoutValidation("x-internal", secret));
+                Assert.True(reply.TrailingHeaders.TryAddWithoutValidation("x-api-key", secret));
+                return reply;
+            });
+            using var client = new HttpClient(handler);
+            using var request = new HttpRequestMessage(HttpMethod.Post, target) { Content = Content(payload, media) };
+            foreach (string header in new[] { "aUtHoRiZaTiOn", "Cookie", "Api-Key", "X-Goog-Api-Key", "OpenAI-Project", "Anthropic-Organization-Id" })
+            {
+                Assert.True(request.Headers.TryAddWithoutValidation(header, secret));
+            }
+            using var response = await client.SendAsync(request, token);
+            Assert.Equal(payload, await response.Content.ReadAsByteArrayAsync(token));
+        }
+
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        foreach (string representation in new[] { secret, escaped, jsonEscaped, base64, base64Url, Convert.ToBase64String([0xff, .. Utf8(secret), 0xfe]) })
+        {
+            Assert.DoesNotContain(representation, disk, StringComparison.Ordinal);
+        }
+        var exchange = JsonElement.Parse(disk).GetProperty("exchanges")[0];
+        var diskBody = exchange.GetProperty("request").GetProperty("body");
+        if (media == "application/octet-stream")
+        {
+            Assert.Equal(Utf8(expected), diskBody.GetProperty("base64").GetBytesFromBase64());
+        }
+        Assert.Empty(exchange.GetProperty("request").GetProperty("headers").EnumerateObject());
+        var saved = exchange.GetProperty("response");
+        Assert.Empty(saved.GetProperty("trailers").EnumerateObject());
+        Assert.False(saved.GetProperty("headers").TryGetProperty("Set-Cookie", out _));
+        Assert.False(saved.GetProperty("contentHeaders").TryGetProperty("x-internal", out _));
+
+        using var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay, Redaction = rules }));
+        using var next = new HttpRequestMessage(HttpMethod.Post, Address + "?session=different&SESSION=different&keep=ok")
+        { Content = Content(payload, media) };
+        using var result = await replay.SendAsync(next, token);
+        byte[] replayBytes = await result.Content.ReadAsByteArrayAsync(token);
+        string replayed = Encoding.UTF8.GetString(replayBytes);
+        if (media == "application/json")
+        {
+            // JSON whitespace is insignificant (RFC 8259 §2).
+            Assert.True(JsonElement.DeepEquals(JsonElement.Parse(expected), JsonElement.Parse(replayed)));
+        }
+        else
+        {
+            Assert.Equal(expected, replayed);
+        }
+        Assert.Equal(Utf8(replayed).Length, result.Content.Headers.ContentLength);
+    }
+
+    [Fact]
+    public async Task JsonPathFiltersReplaceSelectedNodesInJsonAndMultilineSse()
+    {
+        // RFC 9535 §§2.3.5, 2.5.2: the filter selects only private entries and the descendant
+        // selector finds escaped member names and null values as well.
+        // https://www.rfc-editor.org/rfc/rfc9535.html
+        const string body = """{"items":[{"private":true,"value":"synthetic-secret"},{"private":false,"value":"public"}],"nested":{"tok\u0065n":null}}""";
+        const string expected = """{"items":[{"private":true,"value":"[REDACTED]"},{"private":false,"value":"public"}],"nested":{"token":"[REDACTED]"}}""";
+        string wire = "event: update\r\ndata: " + body.Insert(body.IndexOf(",\"nested", StringComparison.Ordinal) + 1, "\r\ndata: ") + "\r\n\r\n";
+        using var cassette = new TestCassette();
+        var rules = new RedactionOptions { BodyJsonPaths = ["$.items[?@.private == true].value", "$..token"] };
+        using (var handler = new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules }))
+        {
+            handler.InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply(wire, "text/event-stream")));
+            using var client = new HttpClient(handler);
+            using var request = new HttpRequestMessage(HttpMethod.Post, Address) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            using var response = client.Send(request, TestContext.Current.CancellationToken);
+            Assert.Equal(wire, await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        }
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain("synthetic-secret", disk, StringComparison.Ordinal);
+        using var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay, Redaction = rules }));
+        using var responseReplay = await replay.PostAsync(new Uri(Address), new StringContent(body, Encoding.UTF8, "application/json"),
+            TestContext.Current.CancellationToken);
+        Assert.Equal("event: update\r\ndata: " + expected + "\r\n\r\n",
+            await responseReplay.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("{\"value\":\"synthetic-secret\",\"value\":\"duplicate\"}", "application/json", false)]
+    [InlineData("{\"value\":\"synthetic-secret\"", "application/json", false)]
+    [InlineData("synthetic-secret", "application/octet-stream", true)]
+    [InlineData("data: {\"value\":\"synthetic-secret\"\n\n", "text/event-stream", false)]
+    public async Task StructuredAndEncodedBodiesFailClosed(string body, string media, bool contentEncoded)
+    {
+        // An unsupported representation cannot establish which bytes belong to the selected node.
+        using var cassette = new TestCassette();
+        var rules = new RedactionOptions { BodyJsonPaths = ["$.value"] };
+        using (var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) =>
+            {
+                var response = HandlerTests.Reply(body, media);
+                if (contentEncoded)
+                {
+                    response.Content.Headers.ContentEncoding.Add("synthetic-encoding");
+                }
+                return Task.FromResult(response);
+            }),
+        }))
+        {
+            Assert.Equal(body, await record.GetStringAsync(new Uri(Address), TestContext.Current.CancellationToken));
+        }
+
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        using var response = await replay.GetAsync(new Uri(Address), TestContext.Current.CancellationToken);
+        string value = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(media == "text/event-stream" ? "data: [REDACTED]\n\n" : "", value);
+        Assert.Empty(response.Content.Headers.ContentEncoding);
+        Assert.DoesNotContain("synthetic-secret", await File.ReadAllTextAsync(cassette.Pathname, TestContext.Current.CancellationToken),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task MissAndAutoRewriteSanitizeLegacyExchanges()
+    {
+        // A v1 cassette written before redaction deliberately contains synthetic credentials.
+        using var cassette = new TestCassette();
+        Directory.CreateDirectory(Path.GetDirectoryName(cassette.Pathname)!);
+        const string legacy = """
+            {"formatVersion":1,"exchanges":[{"request":{"method":"POST","url":"https://synthetic-user:synthetic-pass@api.example.test/v1?key=legacy-secret#legacy-fragment","headers":{"authorization":["legacy-secret"]},"contentHeaders":{"Content-Type":["application/json"]},"body":{"kind":"json","json":{"value":"legacy-secret","keep":1}}},"response":{"statusCode":200,"version":"1.1","reasonPhrase":"OK","headers":{},"contentHeaders":{"Content-Type":["application/json"]},"trailers":{},"body":{"kind":"json","json":{"value":"legacy-secret"}}}}]}
+            """;
+        var token = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(cassette.Pathname, legacy, token);
+        var rules = new RedactionOptions { BodyJsonPaths = ["$.value"] };
+        using (var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay, Redaction = rules })))
+        {
+            using var content = new StringContent("""{"value":"actual-secret","keep":2}""", Encoding.UTF8, "application/json");
+            var error = await Assert.ThrowsAsync<CassetteMissException>(() => replay.PostAsync(new Uri(Address + "?key=actual-secret"), content, token));
+            Assert.Contains("keep", error.Message, StringComparison.Ordinal);
+            AssertClean(error.Message);
+        }
+        using var auto = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Auto, Redaction = rules, FailOnCi = false })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply("new fixture"))),
+        });
+        Assert.Equal("new fixture", await auto.GetStringAsync(new Uri(Address), token));
+        AssertClean(await File.ReadAllTextAsync(cassette.Pathname, token));
+
+        static void AssertClean(string value)
+        {
+            foreach (string secret in new[] { "legacy-secret", "actual-secret", "legacy-fragment", "synthetic-user", "synthetic-pass" })
+            {
+                Assert.DoesNotContain(secret, value, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("$[?]", null)]
+    [InlineData("@.token", null)]
+    [InlineData(null, "[")]
+    public void InvalidRuleConfigurationFailsBeforeRecording(string? path, string? pattern)
+    {
+        using var cassette = new TestCassette();
+        Assert.ThrowsAny<ArgumentException>(() => new RepriseHandler(cassette.Pathname, new RepriseOptions
+        {
+            Redaction = new RedactionOptions { BodyJsonPaths = path is null ? [] : [path], BodyRegexPatterns = pattern is null ? [] : [pattern] },
+        }));
+        Assert.False(File.Exists(cassette.Pathname));
+    }
+
+    [Fact]
+    public async Task ScrubsUnicodeFormValuesAndPreservesOrdinaryFormFields()
+    {
+        // WHATWG URL §5.1 splits at '&' and the first '=', then UTF-8 decodes percent escapes
+        // and treats '+' as a space. Duplicate credential fields must both be covered.
+        // https://url.spec.whatwg.org/#concept-urlencoded-parser
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        const string form = "tag=%E9%9B%AA+sample&p%61ssword=secret-one&PASSWORD=secret-two&keep=%5Bdraft%5D&hidden-name=secret-three";
+        const string expected = "tag=%5BREDACTED%5D&p%61ssword=%5BREDACTED%5D&PASSWORD=%5BREDACTED%5D&keep=%5Bdraft%5D&%5BREDACTED%5D=%5BREDACTED%5D";
+        var rules = new RedactionOptions { BodyRegexPatterns = ["雪 sample", "hidden-name"], QueryKeys = ["hidden-name"] };
+        using var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply(form, "application/x-www-form-urlencoded"))),
+        });
+        Assert.Equal(form, await record.GetStringAsync(new Uri(Address), token));
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        Assert.DoesNotContain("secret-one", disk, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-two", disk, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-three", disk, StringComparison.Ordinal);
+        Assert.DoesNotContain("hidden-name", disk, StringComparison.Ordinal);
+        Assert.DoesNotContain("%E9%9B%AA", disk, StringComparison.OrdinalIgnoreCase);
+        using var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay, Redaction = rules }));
+        Assert.Equal(expected, await replay.GetStringAsync(new Uri(Address), token));
+    }
+
+    [Fact]
+    public async Task RedactionMarkerRemainsStableWhenARegexAlsoMatchesItsLetters()
+    {
+        // Reapplying a rule to an existing cassette must preserve the same substitute.
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        const string body = """{"name":"SYNTHETIC"}""";
+        var rules = new RedactionOptions { BodyRegexPatterns = ["[A-Z]+"] };
+        using var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply(body, "application/json"))),
+        });
+        Assert.Equal(body, await record.GetStringAsync(new Uri(Address), token));
+        using var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay, Redaction = rules }));
+        string replayed = await replay.GetStringAsync(new Uri(Address), token);
+        Assert.Equal(Mask, JsonElement.Parse(replayed).GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task RebuildsLegacyStreamMetadataFromRedactedWireBeforeAnAutoSave()
+    {
+        // Editing redundant parsed fields in a v1 cassette must not bypass the wire redactor.
+        using var cassette = new TestCassette();
+        Directory.CreateDirectory(Path.GetDirectoryName(cassette.Pathname)!);
+        const string legacy = """
+            {"formatVersion":1,"exchanges":[{"request":{"method":"GET","url":"https://api.example.test/events","headers":{},"contentHeaders":{}},"response":{"statusCode":200,"version":"1.1","reasonPhrase":null,"headers":{},"contentHeaders":{"Content-Type":["text/event-stream"]},"trailers":{},"body":{"kind":"sse","sse":[{"wire":"data: public\n\n","event":"message","id":"","data":"legacy-secret"}]}}}]}
+            """;
+        var token = TestContext.Current.CancellationToken;
+        await File.WriteAllTextAsync(cassette.Pathname, legacy, token);
+        using var auto = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions
+        {
+            Mode = RepriseMode.Auto,
+            Redaction = new RedactionOptions { BodyRegexPatterns = ["legacy-secret"] },
+            FailOnCi = false,
+        })
+        { InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply("new fixture"))) });
+        Assert.Equal("new fixture", await auto.GetStringAsync(new Uri(Address), token));
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        Assert.DoesNotContain("legacy-secret", disk, StringComparison.Ordinal);
+        Assert.Equal("public", JsonElement.Parse(disk).GetProperty("exchanges")[1].GetProperty("response")
+            .GetProperty("body").GetProperty("sse")[0].GetProperty("data").GetString());
+    }
+
+    private static byte[] Utf8(string value) => Encoding.UTF8.GetBytes(value);
+
+    private static ByteArrayContent Content(byte[] bytes, string media)
+    {
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new(media);
+        return content;
+    }
+}

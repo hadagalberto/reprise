@@ -8,6 +8,11 @@ public sealed class RepriseHandler : DelegatingHandler
     private readonly RepriseMode mode;
     private readonly bool anyOrder;
     private readonly bool failOnCi;
+    private readonly ProviderProfile profile;
+    private readonly Redactor redactor;
+    private readonly TimeProvider clock;
+    private readonly bool recordTiming;
+    private readonly ReplayTiming replayTiming;
     private readonly DefaultRequestMatcher defaultMatcher;
     private readonly IRequestMatcher matcher;
     private readonly CassetteExchange[] existing;
@@ -27,9 +32,21 @@ public sealed class RepriseHandler : DelegatingHandler
         mode = ResolveMode(options.Mode);
         anyOrder = options.AnyOrder;
         failOnCi = options.FailOnCi && string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase);
-        defaultMatcher = new DefaultRequestMatcher(options.IgnoredJsonProperties);
+        if (!Enum.IsDefined(options.Profile))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Unknown provider profile.");
+        }
+        ArgumentNullException.ThrowIfNull(options.Redaction);
+        ArgumentNullException.ThrowIfNull(options.TimeProvider);
+        redactor = new Redactor(options.Redaction);
+        profile = options.Profile;
+        clock = options.TimeProvider;
+        recordTiming = options.RecordTiming;
+        replayTiming = options.ReplayTiming;
+        defaultMatcher = new DefaultRequestMatcher(options.IgnoredJsonProperties, options.Profile);
         matcher = options.RequestMatcher ?? defaultMatcher;
-        existing = mode is RepriseMode.Auto or RepriseMode.Replay ? CassetteStore.Read(path) : [];
+        existing = mode is RepriseMode.Auto or RepriseMode.Replay
+            ? Array.ConvertAll(CassetteStore.Read(path), ProtectExisting) : [];
         recordedRequests = Array.ConvertAll(existing, exchange => exchange.Request.Snapshot());
         consumed = new bool[existing.Length];
     }
@@ -48,13 +65,13 @@ public sealed class RepriseHandler : DelegatingHandler
         long reservation = ReserveRecording();
         var content = request.Content;
         byte[] bytes = content is null ? [] : await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        var replay = SelectReplay(request, bytes, cancellationToken, out int position);
+        var captured = CaptureRequest(request, bytes, out var actual);
+        var replay = SelectReplay(request, actual, cancellationToken, out int position);
         if (replay is not null)
         {
             return replay;
         }
 
-        var captured = CaptureRequest(request, bytes);
         EnsureInnerHandler();
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         return RecordResponse(captured, response, (position, reservation));
@@ -76,17 +93,17 @@ public sealed class RepriseHandler : DelegatingHandler
         using var buffer = new MemoryStream();
         original?.CopyTo(buffer, null, cancellationToken);
         byte[] bytes = buffer.ToArray();
-        var replay = SelectReplay(request, bytes, cancellationToken, out int position);
+        var captured = CaptureRequest(request, bytes, out var actual);
+        var replay = SelectReplay(request, actual, cancellationToken, out int position);
         if (replay is not null)
         {
             return replay;
         }
 
-        var captured = CaptureRequest(request, bytes);
         using var copy = original is null ? null : new ByteArrayContent(bytes);
         if (copy is not null)
         {
-            CassetteHttp.ApplyHeaders(captured.ContentHeaders, copy.Headers);
+            CassetteHttp.ApplyHeaders(CassetteHttp.CaptureHeaders(original!.Headers), copy.Headers);
             request.Content = copy;
         }
         try
@@ -107,7 +124,7 @@ public sealed class RepriseHandler : DelegatingHandler
         base.Dispose(disposing);
     }
 
-    private HttpResponseMessage? SelectReplay(HttpRequestMessage request, byte[] body, CancellationToken cancellationToken,
+    private HttpResponseMessage? SelectReplay(HttpRequestMessage request, RequestSnapshot actual, CancellationToken cancellationToken,
         out int position)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -117,10 +134,6 @@ public sealed class RepriseHandler : DelegatingHandler
             return null;
         }
 
-        var headers = request.Content?.Headers;
-        var mediaType = headers?.ContentType;
-        var actual = new RequestSnapshot(request.Method.Method, request.RequestUri!, mediaType?.MediaType, body,
-            mediaType?.CharSet, CassetteHttp.IsEncoded(headers));
         lock (gate)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -137,7 +150,7 @@ public sealed class RepriseHandler : DelegatingHandler
                 var recorded = recordedRequests[i];
                 if (matcher.IsMatch(recorded, actual))
                 {
-                    var response = existing[i].Response.Replay(request);
+                    var response = existing[i].Response.Replay(request, replayTiming, clock);
                     consumed[i] = true;
                     while (nextReplay < consumed.Length && consumed[nextReplay])
                     {
@@ -170,20 +183,31 @@ public sealed class RepriseHandler : DelegatingHandler
     private long ReserveRecording() =>
         mode == RepriseMode.Replay ? 0 : Interlocked.Increment(ref nextRecording);
 
-    private static CassetteRequest CaptureRequest(HttpRequestMessage request, byte[] body) =>
-        new(request.Method.Method, request.RequestUri!.AbsoluteUri, CassetteHttp.CaptureHeaders(request.Headers),
-            CassetteHttp.CaptureHeaders(request.Content?.Headers),
-            request.Content is null ? null : CassetteBody.Capture(body, request.Content.Headers, parseStreams: false));
+    private CassetteRequest CaptureRequest(HttpRequestMessage request, byte[] bytes, out RequestSnapshot actual)
+    {
+        string url = redactor.Url(request.RequestUri!);
+        var headers = CaptureHeaders(request.Headers);
+        var contentHeaders = CassetteHttp.CaptureHeaders(request.Content?.Headers);
+        byte[] safe = ProtectBody(bytes, contentHeaders);
+        var contentType = CassetteHttp.GetContentType(contentHeaders);
+        bool encoded = CassetteHttp.IsEncoded(contentHeaders);
+        actual = new RequestSnapshot(request.Method.Method, new Uri(url, UriKind.Absolute), contentType?.MediaType,
+            safe, contentType?.CharSet, encoded);
+        return new CassetteRequest(request.Method.Method, url, headers, contentHeaders,
+            request.Content is null ? null : CassetteBody.Capture(safe, contentType, encoded, parseStreams: true));
+    }
 
     private HttpResponseMessage RecordResponse(CassetteRequest request, HttpResponseMessage response,
         (int Position, long Reservation) key)
     {
         var original = response.Content;
-        void Commit(byte[] bytes)
+        void Commit(byte[] bytes, RecordedChunk[]? chunks)
         {
+            var contentHeaders = CassetteHttp.CaptureHeaders(original.Headers);
+            byte[] safe = ProtectBody(bytes, contentHeaders);
             var recorded = new CassetteResponse((int)response.StatusCode, response.Version.ToString(), response.ReasonPhrase,
-                CassetteHttp.CaptureHeaders(response.Headers), CassetteHttp.CaptureHeaders(original.Headers),
-                CassetteHttp.CaptureHeaders(response.TrailingHeaders), CassetteBody.Capture(bytes, original.Headers, parseStreams: true));
+                CaptureHeaders(response.Headers), contentHeaders, CaptureHeaders(response.TrailingHeaders),
+                CaptureBody(safe, contentHeaders), ReferenceEquals(bytes, safe) ? chunks : null);
             lock (gate)
             {
                 recordings.Add(key, new CassetteExchange(request, recorded));
@@ -203,7 +227,7 @@ public sealed class RepriseHandler : DelegatingHandler
         {
             try
             {
-                Commit([]);
+                Commit([], null);
             }
             catch
             {
@@ -213,10 +237,64 @@ public sealed class RepriseHandler : DelegatingHandler
         }
         else
         {
-            response.Content = new RecordingContent(original, Commit);
+            string? mediaType = original.Headers.ContentType?.MediaType;
+            bool unencoded = !CassetteHttp.IsEncoded(original.Headers);
+            bool sse = unencoded && string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+            bool timed = recordTiming && (sse || (unencoded && CassetteHttp.IsNdjson(mediaType)));
+            bool checkChatTerminator = sse && ProviderMatching.IsChatCompletion(profile, request.Method, new Uri(request.Url, UriKind.Absolute));
+            response.Content = new RecordingContent(original, Commit, timed ? clock : null, checkChatTerminator);
         }
         return response;
     }
+
+    private CassetteExchange ProtectExisting(CassetteExchange exchange)
+    {
+        var request = exchange.Request;
+        var response = exchange.Response;
+        redactor.Headers(request.Headers);
+        redactor.Headers(response.Headers);
+        redactor.Headers(response.Trailers);
+        var requestBody = ProtectStoredBody(request.Body, request.ContentHeaders, out _);
+        var responseBody = ProtectStoredBody(response.Body, response.ContentHeaders, out bool changed);
+        return new CassetteExchange(
+            request with { Url = redactor.Url(new Uri(request.Url, UriKind.Absolute)), Body = requestBody },
+            response with { Body = responseBody!, Chunks = changed ? null : response.Chunks });
+    }
+
+    private CassetteBody? ProtectStoredBody(CassetteBody? body, Dictionary<string, string[]> headers, out bool changed)
+    {
+        var originalType = CassetteHttp.GetContentType(headers);
+        byte[] original = body?.ToBytes(originalType?.CharSet) ?? [];
+        byte[] safe = ProtectBody(original, headers);
+        changed = !ReferenceEquals(original, safe);
+        return body is not null && (changed || !Equals(originalType, CassetteHttp.GetContentType(headers)) ||
+            (redactor.HasBodyRules && body.Kind is "sse" or "ndjson"))
+            ? CaptureBody(safe, headers) : body;
+    }
+
+    private byte[] ProtectBody(byte[] original, Dictionary<string, string[]> headers)
+    {
+        byte[] safe = redactor.Body(original, CassetteHttp.GetContentType(headers), CassetteHttp.IsEncoded(headers));
+        if (!ReferenceEquals(original, safe))
+        {
+            foreach (string name in headers.Keys)
+            {
+                if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                    (safe.Length == 0 && name.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase)))
+                {
+                    headers.Remove(name);
+                }
+            }
+        }
+        redactor.Headers(headers);
+        return safe;
+    }
+
+    private Dictionary<string, string[]> CaptureHeaders(System.Net.Http.Headers.HttpHeaders headers) =>
+        redactor.Headers(CassetteHttp.CaptureHeaders(headers));
+
+    private static CassetteBody CaptureBody(byte[] bytes, Dictionary<string, string[]> headers) =>
+        CassetteBody.Capture(bytes, CassetteHttp.GetContentType(headers), CassetteHttp.IsEncoded(headers), parseStreams: true);
 
     private CassetteExchange[] MergeExchanges()
     {

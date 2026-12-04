@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Reprise;
 
-internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonProperties) : IRequestMatcher
+internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonProperties, ProviderProfile profile = ProviderProfile.None) : IRequestMatcher
 {
     private readonly HashSet<string> ignored = new(ignoredJsonProperties, StringComparer.Ordinal);
 
@@ -37,7 +37,8 @@ internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonPrope
     private JsonElement ReadJson(RequestSnapshot request)
     {
         var json = JsonElement.Parse(CassetteBody.GetEncoding(request.Charset).GetString(request.Body.Span));
-        if (ignored.Count == 0 || json.ValueKind != JsonValueKind.Object)
+        var (fields, container) = ProviderMatching.Ignored(profile, request);
+        if ((ignored.Count == 0 && fields.Length == 0) || json.ValueKind != JsonValueKind.Object)
         {
             return json;
         }
@@ -48,7 +49,28 @@ internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonPrope
             writer.WriteStartObject();
             foreach (var property in json.EnumerateObject())
             {
-                if (!ignored.Contains(property.Name))
+                if (ignored.Contains(property.Name))
+                {
+                    continue;
+                }
+                if (container is null && fields.Contains(property.Name, StringComparer.Ordinal))
+                {
+                    continue;
+                }
+                if (property.NameEquals(container) && property.Value.ValueKind == JsonValueKind.Object)
+                {
+                    var remaining = property.Value.EnumerateObject().Where(member => !fields.Contains(member.Name, StringComparer.Ordinal)).ToArray();
+                    if (remaining.Length != 0)
+                    {
+                        writer.WriteStartObject(property.Name);
+                        foreach (var member in remaining)
+                        {
+                            member.WriteTo(writer);
+                        }
+                        writer.WriteEndObject();
+                    }
+                }
+                else
                 {
                     property.WriteTo(writer);
                 }
@@ -169,12 +191,7 @@ internal static class RequestDiff
                 try
                 {
                     var element = JsonElement.Parse(CassetteBody.GetEncoding(request.Charset).GetString(request.Body.Span));
-                    using var buffer = new MemoryStream();
-                    using (var writer = new Utf8JsonWriter(buffer))
-                    {
-                        element.WriteTo(writer);
-                    }
-                    return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+                    return CassetteBody.CompactJson(element);
                 }
                 catch (Exception error) when (error is JsonException or ArgumentException or NotSupportedException)
                 {

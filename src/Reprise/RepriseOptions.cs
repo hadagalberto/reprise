@@ -30,6 +30,37 @@ public sealed class RepriseOptions
 
     /// <summary>Gets a matcher that replaces the default request comparison.</summary>
     public IRequestMatcher? RequestMatcher { get; init; }
+
+    /// <summary>Gets the provider-specific matching policy.</summary>
+    public ProviderProfile Profile { get; init; }
+
+    /// <summary>Gets additional redaction rules for this session.</summary>
+    public RedactionOptions Redaction { get; init; } = new();
+
+    /// <summary>Gets whether to save timing for SSE and NDJSON reads.</summary>
+    public bool RecordTiming { get; init; }
+
+    /// <summary>Gets the delay policy for replaying timed streams.</summary>
+    public ReplayTiming ReplayTiming { get; init; }
+
+    /// <summary>Gets the clock used for recording and replaying timing.</summary>
+    public TimeProvider TimeProvider { get; init; } = TimeProvider.System;
+}
+
+/// <summary>Configures additional rules applied before recording or matching.</summary>
+public sealed class RedactionOptions
+{
+    /// <summary>Gets extra HTTP header names to remove, compared without regard to case.</summary>
+    public IReadOnlyCollection<string> HeaderNames { get; init; } = [];
+
+    /// <summary>Gets extra query and form field names whose values are redacted, compared without regard to case.</summary>
+    public IReadOnlyCollection<string> QueryKeys { get; init; } = [];
+
+    /// <summary>Gets absolute JSONPath expressions selecting values to redact.</summary>
+    public IReadOnlyCollection<string> BodyJsonPaths { get; init; } = [];
+
+    /// <summary>Gets .NET regular expression patterns whose matches in bodies are redacted.</summary>
+    public IReadOnlyCollection<string> BodyRegexPatterns { get; init; } = [];
 }
 
 /// <summary>Decides whether two requests represent the same exchange.</summary>
@@ -55,11 +86,11 @@ public sealed class RequestSnapshot
 
     /// <summary>Gets the case-sensitive HTTP method.</summary>
     public string Method { get; }
-    /// <summary>Gets the absolute request URI.</summary>
+    /// <summary>Gets the absolute request URI after redaction.</summary>
     public Uri Url { get; }
     /// <summary>Gets the declared media type without parameters, if supplied.</summary>
     public string? MediaType { get; }
-    /// <summary>Gets the captured body. Recorded JSON may have different formatting from the original.</summary>
+    /// <summary>Gets the redacted body. Recorded JSON may have different formatting from the original.</summary>
     public ReadOnlyMemory<byte> Body { get; }
     internal string? Charset { get; }
     internal bool IsContentEncoded { get; }

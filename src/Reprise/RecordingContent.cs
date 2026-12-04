@@ -5,13 +5,17 @@ namespace Reprise;
 internal sealed class RecordingContent : HttpContent
 {
     private readonly HttpContent original;
-    private readonly Action<byte[]> commit;
+    private readonly Action<byte[], RecordedChunk[]?> commit;
+    private readonly TimeProvider? clock;
+    private readonly bool checkChatTerminator;
     private RecordingStream? input;
 
-    public RecordingContent(HttpContent original, Action<byte[]> commit)
+    public RecordingContent(HttpContent original, Action<byte[], RecordedChunk[]?> commit, TimeProvider? clock, bool checkChatTerminator)
     {
         this.original = original;
         this.commit = commit;
+        this.clock = clock;
+        this.checkChatTerminator = checkChatTerminator;
         foreach (var header in original.Headers.NonValidated)
         {
             Headers.TryAddWithoutValidation(header.Key, header.Value);
@@ -26,13 +30,13 @@ internal sealed class RecordingContent : HttpContent
     }
 
     protected override Stream CreateContentReadStream(CancellationToken cancellationToken) =>
-        input ??= new RecordingStream(original.ReadAsStream(cancellationToken), commit);
+        input ??= new RecordingStream(original.ReadAsStream(cancellationToken), commit, clock, checkChatTerminator);
 
     protected override Task<Stream> CreateContentReadStreamAsync() =>
         CreateContentReadStreamAsync(CancellationToken.None);
 
     protected override async Task<Stream> CreateContentReadStreamAsync(CancellationToken cancellationToken) =>
-        input ??= new RecordingStream(await original.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), commit);
+        input ??= new RecordingStream(await original.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false), commit, clock, checkChatTerminator);
 
     protected override void SerializeToStream(Stream stream, TransportContext? context, CancellationToken cancellationToken)
     {
@@ -51,18 +55,33 @@ internal sealed class RecordingContent : HttpContent
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        try
         {
-            input?.Dispose();
-            original.Dispose();
+            if (disposing)
+            {
+                try
+                {
+                    input?.Dispose();
+                }
+                finally
+                {
+                    original.Dispose();
+                }
+            }
         }
-        base.Dispose(disposing);
+        finally
+        {
+            base.Dispose(disposing);
+        }
     }
 
-    private sealed class RecordingStream(Stream original, Action<byte[]> commit) : Stream
+    private sealed class RecordingStream(Stream original, Action<byte[], RecordedChunk[]?> commit, TimeProvider? clock, bool checkChatTerminator) : Stream
     {
         private readonly MemoryStream captured = new();
+        private readonly List<RecordedChunk>? chunks = clock is null ? null : [];
+        private long previousTimestamp;
         private bool committed;
+        private bool disposed;
 
         public override bool CanRead => original.CanRead;
         public override bool CanSeek => false;
@@ -98,11 +117,23 @@ internal sealed class RecordingContent : HttpContent
             if (read != 0)
             {
                 captured.Write(buffer[..read]);
+                if (chunks is not null)
+                {
+                    long timestamp = clock!.GetTimestamp();
+                    long delay = chunks.Count == 0 ? 0 : Math.Max(0, clock.GetElapsedTime(previousTimestamp, timestamp).Ticks);
+                    chunks.Add(new RecordedChunk(read, delay));
+                    previousTimestamp = timestamp;
+                }
                 return;
             }
-            commit(captured.ToArray());
-            committed = true;
+            Commit();
             captured.Dispose();
+        }
+
+        private void Commit()
+        {
+            commit(captured.ToArray(), chunks?.Count > 0 ? chunks.ToArray() : null);
+            committed = true;
         }
 
         public override void Flush() => throw new NotSupportedException();
@@ -112,10 +143,25 @@ internal sealed class RecordingContent : HttpContent
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !disposed)
             {
-                captured.Dispose();
-                original.Dispose();
+                disposed = true;
+                try
+                {
+                    // OpenAI Chat SDKs may stop at the documented terminal event without observing EOF.
+                    // https://platform.openai.com/docs/api-reference/chat/create
+                    if (!committed && checkChatTerminator &&
+                        SseCodec.Parse(captured.GetBuffer().AsSpan(0, (int)captured.Length)).LastOrDefault()
+                            is { Base64: null, Event: "message", Data: "[DONE]" })
+                    {
+                        Commit();
+                    }
+                }
+                finally
+                {
+                    captured.Dispose();
+                    original.Dispose();
+                }
             }
             base.Dispose(disposing);
         }

@@ -68,7 +68,15 @@ internal static class CassetteStore
         ValidHeaders(response.Headers) &&
         ValidHeaders(response.ContentHeaders) &&
         ValidHeaders(response.Trailers) &&
-        ValidBody(response.Body, response.ContentHeaders);
+        ValidBody(response.Body, response.ContentHeaders) &&
+        ValidChunks(response);
+
+    private static bool ValidChunks(CassetteResponse response) =>
+        response.Chunks is null ||
+        (response.Chunks is [{ DelayTicks: 0 }, ..] &&
+            response.Chunks.All(chunk => chunk is { Length: > 0, DelayTicks: >= 0 }) &&
+            response.Chunks.Sum(chunk => (long)chunk.Length) ==
+                response.Body.ToBytes(CassetteHttp.GetContentType(response.ContentHeaders)?.CharSet).Length);
 
     private static bool ValidHeaders(Dictionary<string, string[]>? headers) =>
         headers is not null && headers.All(header => header.Value is not null && header.Value.All(value => value is not null));

@@ -18,4 +18,6 @@ string text = await response.Content.ReadAsStringAsync(cancellationToken);
 
 Use `Record` with a synthetic provider to create a cassette, then open a new handler in `Replay` to run the test offline. Use a separate file per test. The [cassette format](docs/cassettes.md) describes modes, matching and stream recording.
 
-**Known limitation** — This milestone records headers, URLs and bodies as supplied. Cassette files and miss diagnostics can contain secrets or personal data. Record synthetic traffic only.
+Reprise removes common credential headers and query values. Configure body rules for secrets in payloads. [Redaction and known limitations](docs/redaction.md)
+
+Select a [provider profile](docs/providers.md) for provider-specific request matching. Use [stream timing](docs/cassettes.md#stream-timing) to replay recorded pauses.

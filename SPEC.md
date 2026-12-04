@@ -18,12 +18,12 @@ Libraries: `Reprise` (core), `Reprise.Extensions.AI`, `Reprise.Xunit` (xunit v3)
 - Replay of streams reproduces the exact byte stream the provider sent (round-trip property test: parse → serialise yields identical bytes for valid SSE inputs, including CRLF/LF/CR line endings, comments, multi-line `data`, BOM).
 - Optional timing replay: `none` (default, as fast as possible), `recorded`, or `scaled(x)`, used to test UI/streaming code paths; uses an injectable `TimeProvider` so tests of this feature need no wall-clock waits.
 - Request matching: method + URL (normalised: query parameter order, default ports) + body. Body matching is JSON-aware and ignores configurable volatile fields. Built-in provider profiles know the volatile fields of each API (e.g. `user`, `metadata`, `stream_options`, idempotency headers, request ids). Custom matchers via a `IRequestMatcher` interface. Multiple identical requests replay in recorded order (sequence-aware matching), with an option for "any order".
-- Redaction before anything is written: `Authorization`, `x-api-key`, `api-key`, `anthropic-*`/`openai-*` org/project headers, `Cookie`/`Set-Cookie`, keys in query strings, and user-supplied regex/JSONPath rules over bodies. Redaction is irreversible and happens before the cassette touches disk. Adversarial tests: a secret must never appear in any cassette byte, including inside base64 bodies, URL-encoded forms and multi-line SSE data.
+- Redaction before anything is written covers credential headers, organization and project headers, cookies, credential fields in query strings and URL-encoded forms, and user-supplied regex and JSONPath rules over bodies. Redaction happens before the cassette touches disk. Adversarial tests cover original and encoded secrets in cassette bytes, including base64 bodies, forms and multiline SSE data. The supported representations and known limitations are documented. [Redaction](docs/redaction.md)
 - Thread-safe; concurrent tests with separate cassettes; a cassette file is written atomically (write temp + rename) so a crashed test run never leaves a half-written cassette.
 
 ## Milestone 1 decisions
 
-The initial HTTP core records synthetic traffic. Redaction, provider profiles, timed replay, integrations, CLI commands, SDK interop and Native AOT smoke coverage remain part of the project design for later milestones.
+The initial HTTP core records synthetic traffic. Milestone 2 adds redaction, provider profiles, timing and SDK interop. Framework integrations, CLI commands and Native AOT smoke coverage remain part of the project design for later milestones.
 
 Cassette v1 stores wire text beside parsed SSE and NDJSON data, with base64 for SSE frames containing malformed UTF-8. Parsed stream fields alone cannot represent distinctions such as comments, BOMs and delimiter choices. Replay uses the wire fields. NDJSON blank lines are retained and malformed NDJSON is recorded as opaque bytes. JSON payloads preserve their values and may be reformatted.
 
@@ -33,9 +33,19 @@ CI uses xUnit v3's native Microsoft.Testing.Platform runner and pins `coverlet.M
 
 Cassette format tests exercise both the generated optimized writer and stream serialization with a fresh serializer context. System.Text.Json can bypass the optimized writer for stream serialization after a large write, so recording tests alone leave coverage dependent on the order and size of cassette writes. [System.Text.Json source generation](https://learn.microsoft.com/dotnet/standard/serialization/system-text-json/source-generation)
 
+## Milestone 2 decisions
+
+Redaction runs on copies before matching, diagnostics and persistence so the live SDK traffic remains valid and recordings with different credential values still match. Auto also sanitizes exchanges carried forward from an older cassette. Redaction evaluates JSONPath against structured content and regexes against decoded values, then derives parsed stream metadata from the sanitized wire. If an active rule cannot safely interpret a structured body, the body is omitted to avoid an opaque fallback containing the original bytes.
+
+The provider profile is explicit so the same SDK can connect to an official or compatible endpoint and the caller can choose the request comparison contract. The default matcher already excludes request headers. Profile-specific body exclusions are scoped to the matching operation. Stream formats follow the response media type.
+
+Cassette v1 accepts optional `chunks` on responses. Each entry stores a byte length and delay in .NET ticks since the previous successful read. This keeps existing cassettes readable and avoids tying delays to the transport's network packet boundaries. Redacted wire bodies omit timing when their bytes change because the original offsets no longer describe the stored body. Replay delays use `TimeProvider` and start when a caller asks for the next chunk.
+
+OpenAI Chat Completions with an OpenAI, Azure OpenAI or OpenAI-compatible profile also commit on disposal if the last captured frame is the documented complete `[DONE]` event. The official OpenAI SDK can consume that terminal frame without reading HTTP EOF. JSON replay emits compact JSON because OllamaSharp reads even non-streaming responses one line at a time. [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create), [OllamaSharp](https://github.com/awaescher/OllamaSharp)
+
 ## Providers (profiles)
 
-OpenAI (Chat Completions, Responses API, Embeddings, Realtime is out of scope — say so), Azure OpenAI, Anthropic Messages, Google Gemini (generateContent, streamGenerateContent), Ollama (/api/chat, /api/generate, NDJSON streaming), any OpenAI-compatible server. Each profile cites the provider's official API reference page for its streaming format and volatile fields.
+OpenAI (Chat Completions, Responses API and Embeddings), Azure OpenAI, Anthropic Messages, Google Gemini (generateContent and streamGenerateContent), Ollama (/api/chat and /api/generate), and OpenAI-compatible servers. Realtime is outside the HTTP cassette scope. Each profile cites its official API references for streaming and volatile fields. [Provider profiles](docs/providers.md)
 
 Interop tests use the real official SDKs (`OpenAI`, `Anthropic`, `Google.GenAI`, `OllamaSharp`, `Microsoft.Extensions.AI.OpenAI`) pointed at an in-process fake provider (Kestrel on 127.0.0.1, random port) that serves hand-written fixtures derived from the providers' documentation. Record against the fake, then replay with the network handler removed and assert the SDK produces identical results (text, tool calls, usage, finish reasons) in both runs. No real network, no real keys anywhere in tests.
 
