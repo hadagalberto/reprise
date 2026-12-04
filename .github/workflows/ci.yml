@@ -27,14 +27,18 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet build -warnaserror -c Release
       - run: dotnet format --verify-no-changes --no-restore
-      - name: Run tests and enforce 90% line coverage
+      - name: Run tests with coverage
         shell: pwsh
         run: |
-          $results = Join-Path artifacts/coverage ([Guid]::NewGuid().ToString('N'))
-          dotnet test -c Release --no-build --collect "XPlat Code Coverage" --results-directory $results -- "DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Include=[Reprise]*"
+          $results = Join-Path $env:GITHUB_WORKSPACE (Join-Path artifacts/coverage ([Guid]::NewGuid().ToString('N')))
+          dotnet test -c Release --no-build --coverlet --results-directory $results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "REPRISE_COVERAGE_RESULTS=$results" >> $env:GITHUB_ENV
 
-          $reports = @(Get-ChildItem -LiteralPath $results -Recurse -File -Filter coverage.cobertura.xml)
+      - name: Enforce 90% line coverage
+        shell: pwsh
+        run: |
+          $reports = @(Get-ChildItem -LiteralPath $env:REPRISE_COVERAGE_RESULTS -File -Filter 'coverage.cobertura.*.xml')
           if ($reports.Count -ne 1) {
             throw "Expected one Cobertura report, found $($reports.Count)."
           }
@@ -43,7 +47,7 @@ jobs:
           $packages = @($report.SelectNodes('/coverage/packages/package'))
           $covered = [int]$report.coverage.'lines-covered'
           $total = [int]$report.coverage.'lines-valid'
-          if ($packages.Count -ne 1 -or $packages[0].name -cne 'Reprise' -or $total -le 0) {
+          if ($packages.Count -ne 1 -or $packages[0].name -cne 'Reprise' -or $total -le 0 -or $covered -lt 0 -or $covered -gt $total) {
             throw "The Cobertura report contains no usable line counts for Reprise."
           }
           if (100L * $covered -lt 90L * $total) {

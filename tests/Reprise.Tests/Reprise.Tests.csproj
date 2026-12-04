@@ -2,16 +2,11 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
-    <!-- Coverlet's data collector runs through VSTest. -->
-    <IsTestingPlatformApplication>false</IsTestingPlatformApplication>
-    <TestingPlatformDotnetTestSupport>false</TestingPlatformDotnetTestSupport>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit.v3" />
-    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <PackageReference Include="FsCheck.Xunit.v3" />
-    <PackageReference Include="coverlet.collector" PrivateAssets="all" />
+    <PackageReference Include="coverlet.MTP" PrivateAssets="all" />
     <PackageReference Include="JsonSchema.Net" />
     <ProjectReference Include="../../src/Reprise/Reprise.csproj" />
     <None Include="../../schema/cassette.schema.json" Link="cassette.schema.json" CopyToOutputDirectory="PreserveNewest" />

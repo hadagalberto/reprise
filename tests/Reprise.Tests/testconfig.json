@@ -1,0 +1,9 @@
+{
+  "platformOptions": {
+    "Coverlet": {
+      "include": "[Reprise]*",
+      "format": "cobertura",
+      "excludeAssembliesWithoutSources": "None"
+    }
+  }
+}
