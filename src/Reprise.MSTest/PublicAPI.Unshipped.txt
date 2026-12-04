@@ -1,0 +1,3 @@
+#nullable enable
+Reprise.MSTest.Cassette
+static Reprise.MSTest.Cassette.ForCurrentTest(Microsoft.VisualStudio.TestTools.UnitTesting.TestContext! context, string? directory = null, string! callerFilePath = "") -> Reprise.CassetteFixture!

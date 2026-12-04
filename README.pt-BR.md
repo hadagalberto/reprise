@@ -21,3 +21,5 @@ Use `Record` com um provedor sintético para criar um cassete. Em seguida, use u
 O Reprise oculta cabeçalhos e parâmetros de consulta que costumam conter credenciais. Configure regras para os segredos no corpo das mensagens. [Ocultação de dados e limitações conhecidas](docs/redaction.md)
 
 Selecione um [perfil de provedor](docs/providers.md) para ajustar a correspondência das requisições. Use a [temporização de streams](docs/cassettes.md#stream-timing) para reproduzir as pausas gravadas.
+
+Use a [integração com Microsoft.Extensions.AI](docs/extensions-ai.md) para chamadas tipadas de chat e embeddings. As [fixtures de xUnit v3, NUnit e MSTest](docs/test-frameworks.md) escolhem um cassete para cada caso de teste e registram falhas de correspondência. A [CLI local `reprise`](docs/cli.md) lista e exibe cassetes, verifica a ocultação de dados, remove gravações sem uso, valida versões e calcula o consumo.

@@ -51,18 +51,26 @@ Interop tests use the real official SDKs (`OpenAI`, `Anthropic`, `Google.GenAI`,
 
 ## Microsoft.Extensions.AI helpers
 
-- `ChatClientBuilder.UseReprise(...)` that records at the `IChatClient` level (messages, options, `ChatResponse`/`ChatResponseUpdate` streams) for providers without HTTP access, with the same matching/redaction rules.
+- `ChatClientBuilder.UseReprise(...)` and `EmbeddingGeneratorBuilder<TInput, TEmbedding>.UseReprise(...)` record and replay Microsoft.Extensions.AI calls with the shared cassette matching and redaction rules.
 - Usage accounting: aggregate token usage per cassette, `reprise stats` CLI prints totals and an estimated cost from a user-provided price table file (no built-in prices: they change; say so).
 
 ## Test framework integration
 
-- xunit v3: `[Cassette]` attribute / fixture that names the cassette after the test (class + method + theory data hash), `ITestOutputHelper` diagnostics on misses.
+- xunit v3: `Cassette.ForCurrentTest` fixture that names the cassette after the test (class + method + theory data hash), `ITestOutputHelper` diagnostics on misses.
 - NUnit and MSTest equivalents.
 - Cassette directory configurable, defaults to `<test project>/__cassettes__`.
 
 ## CLI (`reprise`)
 
 `reprise ls <dir>`, `reprise show <cassette>` (renders streamed responses as assembled text), `reprise redact --check <dir>` (fails if any configured secret pattern is found), `reprise prune <dir> --unused-since <run-log>`, `reprise stats <dir> --prices prices.json`, `reprise migrate` for future format versions. System.CommandLine. Exit codes documented.
+
+## Milestone 3 decisions
+
+Typed AI exchanges reuse cassette v1 with synthetic `reprise-ai://local/` request URLs. This lets the core session and CLI read them alongside HTTP exchanges without changing the schema. Chat responses and embedding batches use JSON, and each chat update occupies one NDJSON line. Requests include portable tool declarations because the Microsoft.Extensions.AI options serializer omits tools. Profile exclusions apply to provider fields inside `options.additionalProperties`. The original typed responses go to live callers and the sanitized copies feed replay. [Microsoft.Extensions.AI integration](docs/extensions-ai.md)
+
+Each framework exposes a fixture factory that reads class, method and arguments directly from the active test context. This keeps row names independent of runner display names and sends diagnostics to the test that owns the session. The default directory is discovered from the test source path or build output, with an explicit override for relocated test assemblies. [Test framework fixtures](docs/test-frameworks.md)
+
+Prune takes a caller-supplied completed-run manifest with the run start and the relative paths used. The start protects cassettes written during or after the run. The CLI validates candidates before deleting and keeps the manifest available for review. V1 is the first supported version, so migrate validates v1 without rewriting it and rejects unknown versions. CI runs all three native test hosts and runs the existing core coverage gate through the xUnit host, which owns the coverage collector. [CLI commands](docs/cli.md)
 
 ## Quality bar
 

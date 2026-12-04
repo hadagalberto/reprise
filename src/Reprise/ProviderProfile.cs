@@ -52,6 +52,19 @@ internal static class ProviderMatching
         }
 
         string path = request.Url.AbsolutePath.TrimEnd('/');
+        if (request.Url.Scheme == "reprise-ai")
+        {
+            return (profile, path) switch
+            {
+                (ProviderProfile.OpenAI or ProviderProfile.AzureOpenAI or ProviderProfile.OpenAICompatible, "/chat" or "/chat-stream") =>
+                    (OpenAIChat, null),
+                (ProviderProfile.OpenAI or ProviderProfile.AzureOpenAI or ProviderProfile.OpenAICompatible, "/embeddings") =>
+                    (OpenAIEmbeddings, null),
+                (ProviderProfile.Anthropic, "/chat" or "/chat-stream") => (AnthropicMetadata, "metadata"),
+                (ProviderProfile.Gemini, "/chat" or "/chat-stream") => (GeminiLabels, null),
+                _ => ([], null),
+            };
+        }
         switch (profile)
         {
             // https://learn.microsoft.com/en-us/azure/foundry/openai/latest

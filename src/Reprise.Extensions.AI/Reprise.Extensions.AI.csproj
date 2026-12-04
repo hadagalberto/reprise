@@ -1,8 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <IsPackable>false</IsPackable>
+    <Description>Record and replay Microsoft.Extensions.AI chat and embedding calls.</Description>
+    <PackageReadmeFile>extensions-ai.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Reprise/Reprise.csproj" />
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <None Include="../../docs/extensions-ai.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

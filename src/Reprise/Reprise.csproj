@@ -10,6 +10,11 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Reprise.Tests" />
+    <InternalsVisibleTo Include="Reprise.Extensions.AI" />
+    <InternalsVisibleTo Include="Reprise.Cli" />
+    <InternalsVisibleTo Include="Reprise.Xunit" />
+    <InternalsVisibleTo Include="Reprise.NUnit" />
+    <InternalsVisibleTo Include="Reprise.MSTest" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <None Include="../../schema/cassette.schema.json" Pack="true" PackagePath="/schema/" />
   </ItemGroup>

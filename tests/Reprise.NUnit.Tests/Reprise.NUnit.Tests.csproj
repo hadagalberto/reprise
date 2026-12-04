@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <EnableNUnitRunner>true</EnableNUnitRunner>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NUnit3TestAdapter" />
+    <ProjectReference Include="../../src/Reprise.NUnit/Reprise.NUnit.csproj" />
+  </ItemGroup>
+</Project>

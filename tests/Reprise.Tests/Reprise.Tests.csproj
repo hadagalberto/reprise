@@ -16,9 +16,12 @@
     <PackageReference Include="coverlet.MTP" PrivateAssets="all" />
     <PackageReference Include="JsonSchema.Net" />
     <ProjectReference Include="../../src/Reprise/Reprise.csproj" />
+    <ProjectReference Include="../../src/Reprise.Extensions.AI/Reprise.Extensions.AI.csproj" />
+    <ProjectReference Include="../../src/Reprise.Xunit/Reprise.Xunit.csproj" />
+    <ProjectReference Include="../../src/Reprise.Cli/Reprise.Cli.csproj" />
     <None Include="../../schema/cassette.schema.json" Link="cassette.schema.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../README.md;../../README.pt-BR.md" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../docs/redaction.md" Link="redaction.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/redaction.md;../../docs/cli.md" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="ReadmeExample.cs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -44,6 +44,7 @@ internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonPrope
         }
 
         using var buffer = new MemoryStream();
+        bool typed = request.Url.Scheme == "reprise-ai";
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
@@ -53,22 +54,13 @@ internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonPrope
                 {
                     continue;
                 }
-                if (container is null && fields.Contains(property.Name, StringComparer.Ordinal))
+                if (!typed)
                 {
-                    continue;
+                    WriteFilteredProperty(writer, property, fields, container);
                 }
-                if (property.NameEquals(container) && property.Value.ValueKind == JsonValueKind.Object)
+                else if (fields.Length != 0 && property.NameEquals("options") && property.Value.ValueKind == JsonValueKind.Object)
                 {
-                    var remaining = property.Value.EnumerateObject().Where(member => !fields.Contains(member.Name, StringComparer.Ordinal)).ToArray();
-                    if (remaining.Length != 0)
-                    {
-                        writer.WriteStartObject(property.Name);
-                        foreach (var member in remaining)
-                        {
-                            member.WriteTo(writer);
-                        }
-                        writer.WriteEndObject();
-                    }
+                    WriteTypedOptions(writer, property.Value, fields, container);
                 }
                 else
                 {
@@ -78,6 +70,62 @@ internal sealed class DefaultRequestMatcher(IEnumerable<string> ignoredJsonPrope
             writer.WriteEndObject();
         }
         return JsonElement.Parse(buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length)));
+    }
+
+    private static void WriteTypedOptions(Utf8JsonWriter writer, JsonElement options, string[] fields, string? container)
+    {
+        writer.WriteStartObject("options");
+        foreach (var option in options.EnumerateObject())
+        {
+            if (option.NameEquals("additionalProperties") && option.Value.ValueKind == JsonValueKind.Object)
+            {
+                using var buffer = new MemoryStream();
+                using (var properties = new Utf8JsonWriter(buffer))
+                {
+                    properties.WriteStartObject();
+                    foreach (var property in option.Value.EnumerateObject())
+                    {
+                        WriteFilteredProperty(properties, property, fields, container);
+                    }
+                    properties.WriteEndObject();
+                }
+                if (buffer.Length > 2)
+                {
+                    writer.WritePropertyName("additionalProperties");
+                    writer.WriteRawValue(buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length)), skipInputValidation: true);
+                }
+            }
+            else
+            {
+                option.WriteTo(writer);
+            }
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteFilteredProperty(Utf8JsonWriter writer, JsonProperty property, string[] fields, string? container)
+    {
+        if (container is null && fields.Contains(property.Name, StringComparer.Ordinal))
+        {
+            return;
+        }
+        if (property.NameEquals(container) && property.Value.ValueKind == JsonValueKind.Object)
+        {
+            var remaining = property.Value.EnumerateObject().Where(member => !fields.Contains(member.Name, StringComparer.Ordinal)).ToArray();
+            if (remaining.Length != 0)
+            {
+                writer.WriteStartObject(property.Name);
+                foreach (var member in remaining)
+                {
+                    member.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+        }
+        else
+        {
+            property.WriteTo(writer);
+        }
     }
 
     internal static string NormalizeUrl(Uri url)

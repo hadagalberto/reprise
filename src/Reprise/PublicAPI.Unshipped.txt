@@ -1,4 +1,7 @@
 #nullable enable
+Reprise.CassetteFixture
+Reprise.CassetteFixture.CreateHandler(Reprise.RepriseOptions? options = null) -> Reprise.RepriseHandler!
+Reprise.CassetteFixture.Path.get -> string!
 Reprise.CassetteMissException
 Reprise.CassetteMissException.CassetteMissException() -> void
 Reprise.CassetteMissException.CassetteMissException(string! message) -> void

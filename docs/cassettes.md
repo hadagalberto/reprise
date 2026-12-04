@@ -1,6 +1,6 @@
 # Cassettes
 
-A session is one `RepriseHandler` instance. Keep separate cassette files for separate recording sessions.
+A session is one `RepriseHandler` instance or one client built with `UseReprise`. Keep separate cassette files for separate recording sessions. [Microsoft.Extensions.AI integration](extensions-ai.md)
 
 | Mode | Session behavior |
 | --- | --- |

@@ -1,8 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <IsPackable>false</IsPackable>
+    <Description>Test-scoped Reprise cassette fixtures for MSTest.</Description>
+    <PackageReadmeFile>test-frameworks.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Reprise/Reprise.csproj" />
+    <PackageReference Include="MSTest.TestFramework" />
+    <Compile Include="../FrameworkIdentity.cs" Link="FrameworkIdentity.cs" />
+    <None Include="../../docs/test-frameworks.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

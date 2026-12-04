@@ -1,8 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <IsPackable>false</IsPackable>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>reprise</ToolCommandName>
+    <Description>Inspect and maintain Reprise cassettes.</Description>
+    <PackageReadmeFile>cli.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Reprise/Reprise.csproj" />
+    <PackageReference Include="System.CommandLine" />
+    <InternalsVisibleTo Include="Reprise.Tests" />
+    <None Include="../../docs/cli.md" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

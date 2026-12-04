@@ -4,9 +4,9 @@ namespace Reprise;
 
 internal static class CassetteStore
 {
-    private const int CurrentVersion = 1;
+    internal const int CurrentVersion = 1;
 
-    public static CassetteExchange[] Read(string path)
+    public static CassetteExchange[] Read(string path, bool allowMissing = true)
     {
         try
         {
@@ -19,11 +19,11 @@ internal static class CassetteStore
             }
             return cassette.Exchanges;
         }
-        catch (FileNotFoundException)
+        catch (FileNotFoundException) when (allowMissing)
         {
             return [];
         }
-        catch (DirectoryNotFoundException)
+        catch (DirectoryNotFoundException) when (allowMissing)
         {
             return [];
         }
