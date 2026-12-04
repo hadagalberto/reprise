@@ -1,0 +1,12 @@
+bin/
+obj/
+TestResults/
+artifacts/
+*.nupkg
+*.snupkg
+coverage/
+*.user
+.vs/
+BenchmarkDotNet.Artifacts/
+opencode.json
+.env

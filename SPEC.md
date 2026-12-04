@@ -1,0 +1,51 @@
+# Reprise — record and replay LLM API traffic in .NET tests
+
+## Purpose
+
+Tests for code that calls LLM APIs are slow, flaky, cost money and need secrets in CI. `Reprise` records real HTTP exchanges with LLM providers once into human-readable "cassettes", then replays them deterministically, including streamed (SSE / NDJSON) responses, so tests run offline, free and fast. It works below every SDK (it is an `HttpMessageHandler`) and also offers first-class helpers for `Microsoft.Extensions.AI` (`IChatClient`, `IEmbeddingGenerator`).
+
+Libraries: `Reprise` (core), `Reprise.Extensions.AI`, `Reprise.Xunit` (xunit v3), `Reprise.NUnit`, `Reprise.MSTest`. Plus a `reprise` CLI (dotnet tool, not published) for inspecting and editing cassettes.
+
+## Core
+
+- `RepriseHandler : DelegatingHandler`, configured with a cassette path and a mode:
+  - `Record` — always call the network, overwrite the cassette;
+  - `Replay` — never call the network; an unmatched request throws `CassetteMissException` with a readable diff against the closest recorded request;
+  - `Auto` (default) — replay when the cassette has a match, else record (configurable to fail on CI when `CI=true`);
+  - `Passthrough`.
+  Mode overridable by environment variable `REPRISE_MODE`.
+- Cassette format: one JSON file per test (stable key order, pretty printed, LF, UTF-8), versioned with a `formatVersion` and a JSON Schema in the repo. Bodies stored as parsed JSON when the content type is JSON, text otherwise, base64 for binary. Streaming responses are stored as the list of events (SSE: `event`, `data`, `id`, `retry` fields exactly as parsed per the WHATWG HTML Living Standard "Server-sent events" section; NDJSON: one entry per line), with optional inter-chunk timing.
+- Replay of streams reproduces the exact byte stream the provider sent (round-trip property test: parse → serialise yields identical bytes for valid SSE inputs, including CRLF/LF/CR line endings, comments, multi-line `data`, BOM).
+- Optional timing replay: `none` (default, as fast as possible), `recorded`, or `scaled(x)`, used to test UI/streaming code paths; uses an injectable `TimeProvider` so tests of this feature need no wall-clock waits.
+- Request matching: method + URL (normalised: query parameter order, default ports) + body. Body matching is JSON-aware and ignores configurable volatile fields. Built-in provider profiles know the volatile fields of each API (e.g. `user`, `metadata`, `stream_options`, idempotency headers, request ids). Custom matchers via a `IRequestMatcher` interface. Multiple identical requests replay in recorded order (sequence-aware matching), with an option for "any order".
+- Redaction before anything is written: `Authorization`, `x-api-key`, `api-key`, `anthropic-*`/`openai-*` org/project headers, `Cookie`/`Set-Cookie`, keys in query strings, and user-supplied regex/JSONPath rules over bodies. Redaction is irreversible and happens before the cassette touches disk. Adversarial tests: a secret must never appear in any cassette byte, including inside base64 bodies, URL-encoded forms and multi-line SSE data.
+- Thread-safe; concurrent tests with separate cassettes; a cassette file is written atomically (write temp + rename) so a crashed test run never leaves a half-written cassette.
+
+## Providers (profiles)
+
+OpenAI (Chat Completions, Responses API, Embeddings, Realtime is out of scope — say so), Azure OpenAI, Anthropic Messages, Google Gemini (generateContent, streamGenerateContent), Ollama (/api/chat, /api/generate, NDJSON streaming), any OpenAI-compatible server. Each profile cites the provider's official API reference page for its streaming format and volatile fields.
+
+Interop tests use the real official SDKs (`OpenAI`, `Anthropic`, `Google.GenAI`, `OllamaSharp`, `Microsoft.Extensions.AI.OpenAI`) pointed at an in-process fake provider (Kestrel on 127.0.0.1, random port) that serves hand-written fixtures derived from the providers' documentation. Record against the fake, then replay with the network handler removed and assert the SDK produces identical results (text, tool calls, usage, finish reasons) in both runs. No real network, no real keys anywhere in tests.
+
+## Microsoft.Extensions.AI helpers
+
+- `ChatClientBuilder.UseReprise(...)` that records at the `IChatClient` level (messages, options, `ChatResponse`/`ChatResponseUpdate` streams) for providers without HTTP access, with the same matching/redaction rules.
+- Usage accounting: aggregate token usage per cassette, `reprise stats` CLI prints totals and an estimated cost from a user-provided price table file (no built-in prices: they change; say so).
+
+## Test framework integration
+
+- xunit v3: `[Cassette]` attribute / fixture that names the cassette after the test (class + method + theory data hash), `ITestOutputHelper` diagnostics on misses.
+- NUnit and MSTest equivalents.
+- Cassette directory configurable, defaults to `<test project>/__cassettes__`.
+
+## CLI (`reprise`)
+
+`reprise ls <dir>`, `reprise show <cassette>` (renders streamed responses as assembled text), `reprise redact --check <dir>` (fails if any configured secret pattern is found), `reprise prune <dir> --unused-since <run-log>`, `reprise stats <dir> --prices prices.json`, `reprise migrate` for future format versions. System.CommandLine. Exit codes documented.
+
+## Quality bar
+
+- net10.0, nullable, warnings as errors, analyzers, PublicApiAnalyzers, SourceLink, deterministic; trimming/AOT-compatible core (`IsAotCompatible=true`, no reflection-based JSON: System.Text.Json source generation) proven by an AOT publish smoke test in CI on Linux.
+- Tests: xunit v3, FsCheck property tests (SSE round-trip, matcher normalisation, redaction never leaks), adversarial tests for every security claim, interop tests with the official SDKs, coverage ≥ 90 % lines (coverlet, enforced in CI).
+- CI (GitHub Actions): ubuntu, windows, macos; build, format check, tests, coverage gate, pack (artifacts only, never pushed), AOT smoke.
+- Docs: README (en) + README.pt-BR.md, docs/ for cassette format, matching, redaction (with limitations), providers, test frameworks, CLI, CHANGELOG. Every README code sample compiled and run by a test.
+- Nothing published to NuGet. A release workflow may exist but only `workflow_dispatch` with dry run by default.
