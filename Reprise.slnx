@@ -8,6 +8,8 @@
     <Project Path="src/Reprise.Cli/Reprise.Cli.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Reprise.AotSmoke/Reprise.AotSmoke.csproj" />
+    <Project Path="tests/Reprise.AtomicWriteProbe/Reprise.AtomicWriteProbe.csproj" />
     <Project Path="tests/Reprise.MSTest.Tests/Reprise.MSTest.Tests.csproj" />
     <Project Path="tests/Reprise.NUnit.Tests/Reprise.NUnit.Tests.csproj" />
     <Project Path="tests/Reprise.Tests/Reprise.Tests.csproj" />

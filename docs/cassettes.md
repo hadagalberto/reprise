@@ -13,21 +13,17 @@ A session is one `RepriseHandler` instance or one client built with `UseReprise`
 
 ## Matching
 
-The default matcher checks the HTTP method, normalized request URL and body. Query pairs can be reordered, including repeated pairs. Their multiplicity matters. Default ports and fragments are omitted. Percent-encoded unreserved characters compare equal to their literal forms. Reserved characters retain their distinct meanings.
-
-For `application/json` and media types ending in `+json`, object order and formatting are ignored and array order matters. `IgnoredJsonProperties` supplies case-sensitive names of top-level properties to omit from comparison. Invalid JSON and other opaque bodies are compared as bytes after redaction. Set `RepriseOptions.Profile` for provider-specific rules or supply an `IRequestMatcher` through `RepriseOptions.RequestMatcher`. Custom matchers receive sanitized URLs and bodies. [Provider profiles](providers.md), [Redaction](redaction.md)
-
-Each exchange is consumed once. By default the next recorded exchange is eligible. Set `AnyOrder` to search all unconsumed exchanges and take the earliest match. A miss diffs the closest eligible exchange, prioritizing URL, method, then body.
+Reprise compares the method, URL and request body. Ordered replay checks the next exchange. Set `AnyOrder` to search all unconsumed exchanges. [Request matching](matching.md)
 
 ## Format and recording lifecycle
 
-The [version 1 schema](../schema/cassette.schema.json) describes the UTF-8, LF-terminated JSON file. Requests and responses keep HTTP headers separately from content headers. Responses also keep status, HTTP version and trailers.
+The cassette is a UTF-8 JSON file with LF line endings and a final newline. Its `formatVersion` field identifies the format. The `exchanges` array contains request and response pairs in replay order. Requests and responses keep HTTP headers separately from content headers. Responses also keep status, HTTP version and trailers. [Version 1 schema](../schema/cassette.schema.json)
 
 The body kind identifies its representation. JSON is stored as a parsed value and replays as a compact value so line-oriented clients can consume it. Text uses its declared character encoding, or UTF-8 when unspecified. Encoded bodies and data that cannot be parsed or represented as text use base64 when allowed by the redaction rules. SSE stores frames with parsed event metadata, including the effective event type and ID and the last retry update in the frame. Each frame retains its wire representation, including comments and incomplete tails. NDJSON stores one entry per physical line, including blank lines. Both stream formats replay from the saved wire fields in order. Make wire-field edits if you need different replay bytes.
 
-Recorded responses pass data to the live caller as it reads. Read to EOF to save a response, including when using `ResponseHeadersRead`. HEAD, 204 and 304 responses are saved at headers. For OpenAI Chat Completions, the OpenAI, Azure OpenAI and OpenAI-compatible profiles can also save on disposal when the last captured frame is the complete `[DONE]` event. This supports SDKs that finish at that event. HTTP trailers available only after EOF may be absent in such a recording. Other interrupted or abandoned responses are discarded. [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create)
+Recorded responses pass data to the live caller as it reads. Read to EOF to save a response, including when using `ResponseHeadersRead`. HEAD, 204, 205 and 304 responses are saved at headers. For OpenAI Chat Completions, the OpenAI, Azure OpenAI and OpenAI-compatible profiles can also save on disposal when the last captured frame is the complete `[DONE]` event and no read has failed. This supports SDKs that finish at that event. HTTP trailers available only after EOF may be absent in such a recording. Other interrupted or abandoned responses are discarded. [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create), [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)
 
-Completed recordings at the same insertion point are ordered by request start. Each save writes a temporary file beside the destination and replaces the destination in one rename. Multiple writers to the same path are unsupported. Windows can refuse to replace a cassette while an external reader holds it open.
+Completed recordings at the same insertion point are ordered by request start. Each save writes and flushes a temporary file beside the destination, then replaces the destination in one rename. Tests terminate a writer during a partial write and verify that the previous cassette is intact or the destination is absent. Multiple writers to the same path are unsupported. Windows can refuse to replace a cassette while an external reader holds it open.
 
 ## Stream timing
 

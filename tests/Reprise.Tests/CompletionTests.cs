@@ -6,6 +6,30 @@ namespace Reprise.Tests;
 
 public sealed class CompletionTests
 {
+    // RFC 9110 §§15.3.5, 15.3.6 and 15.4.5 define these status codes without content.
+    // https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.6
+    [Theory]
+    [InlineData(HttpStatusCode.NoContent)]
+    [InlineData(HttpStatusCode.ResetContent)]
+    [InlineData(HttpStatusCode.NotModified)]
+    public async Task BodylessStatusIsRecordedWhenOnlyHeadersAreRead(HttpStatusCode status)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var cassette = new TestCassette();
+        var endpoint = new Uri("https://api.example.test/v1");
+        using (var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+            Task.FromResult(new HttpResponseMessage(status))))
+        using (var live = await record.GetAsync(endpoint, HttpCompletionOption.ResponseHeadersRead, token))
+        {
+            Assert.Equal(status, live.StatusCode);
+            Assert.True(File.Exists(cassette.Pathname));
+        }
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        using var copy = await replay.GetAsync(endpoint, token);
+        Assert.Equal(status, copy.StatusCode);
+        Assert.Empty(await copy.Content.ReadAsByteArrayAsync(token));
+    }
+
     // The OpenAI Chat reference places the last usage chunk before the SSE [DONE] event.
     // An SSE line alone cannot dispatch until the blank line described by WHATWG HTML §9.2.6.
     // https://platform.openai.com/docs/api-reference/chat/create
@@ -55,6 +79,51 @@ public sealed class CompletionTests
             using var response = await replay.SendAsync(request, token);
             Assert.Equal(wire, await response.Content.ReadAsStringAsync(token));
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedTerminalSaveCannotCommitDuringDisposal(bool transportFails)
+    {
+        var token = TestContext.Current.CancellationToken;
+        using var cassette = new TestCassette();
+        if (!transportFails)
+        {
+            Directory.CreateDirectory(cassette.Pathname);
+        }
+        // A provider can emit [DONE] before a failed transport read. Likewise, a
+        // failed atomic replacement must stay failed when the caller disposes the body.
+        byte[] wire = "data: [DONE]\n\n"u8.ToArray();
+        using var record = new HttpClient(new RepriseHandler(cassette.Pathname,
+            new RepriseOptions { Mode = RepriseMode.Record, Profile = ProviderProfile.OpenAI })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) =>
+            {
+                var content = new StreamContent(transportFails ? new UnframedStream(wire) : new MemoryStream(wire));
+                content.Headers.ContentType = new("text/event-stream");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            }),
+        });
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.example.test/v1/chat/completions");
+        using (var response = await record.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token))
+        {
+            var body = await response.Content.ReadAsStreamAsync(token);
+            byte[] received = new byte[wire.Length];
+            await body.ReadExactlyAsync(received, token);
+            Assert.Equal(wire, received);
+            var error = await Record.ExceptionAsync(() => body.ReadAsync(new byte[1], token).AsTask());
+            if (transportFails)
+            {
+                Assert.IsType<InvalidOperationException>(error);
+            }
+            else
+            {
+                Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+                Directory.Delete(cassette.Pathname);
+            }
+        }
+        Assert.False(File.Exists(cassette.Pathname));
     }
 
     private sealed class UnframedStream(byte[] bytes) : MemoryStream(bytes)

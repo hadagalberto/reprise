@@ -13,26 +13,57 @@ public sealed class ReadmeExample
         var cancellationToken = TestContext.Current.CancellationToken;
         await AssertPublishedSnippet(filename, "Snippet", cancellationToken);
 
-        // This fixture comes from a synthetic provider with a fixed response.
+        // The configured transport supplies a fixed response for the documented URL.
         using var cassette = new TestCassette();
-        using (var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
-            Task.FromResult(HandlerTests.Reply("example response"))))
+        var transport = new HandlerTests.FakeProvider((request, _) =>
         {
-            await HandlerTests.GetAsync(record);
-        }
+            Assert.Equal("https://api.example.test/v1", request.RequestUri!.AbsoluteUri);
+            return Task.FromResult(HandlerTests.Reply("example response"));
+        });
         string cassettePath = cassette.Pathname;
 
         // Snippet start
+        var endpoint = new Uri("https://api.example.test/v1");
+        using (var recorder = new RepriseHandler(cassettePath, new RepriseOptions { Mode = RepriseMode.Record })
+        {
+            InnerHandler = transport,
+        })
+        using (var live = new HttpClient(recorder))
+        using (var recorded = await live.GetAsync(endpoint, cancellationToken))
+        {
+            recorded.EnsureSuccessStatusCode();
+        }
+
         using var handler = new RepriseHandler(cassettePath, new RepriseOptions
         {
             Mode = RepriseMode.Replay,
         });
         using var client = new HttpClient(handler);
-        using var response = await client.GetAsync("https://api.example.test/v1", cancellationToken);
+        using var response = await client.GetAsync(endpoint, cancellationToken);
         string text = await response.Content.ReadAsStringAsync(cancellationToken);
         // Snippet end
 
         Assert.Equal("example response", text);
+    }
+
+    [Fact]
+    public void AllDocumentationCodeBlocksHaveTests()
+    {
+        // Each listed Markdown file is checked by a test that runs every fenced block in it.
+        var exercised = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            ["README.md"] = 1,
+            ["README.pt-BR.md"] = 1,
+            ["redaction.md"] = 1,
+            ["cli.md"] = 2,
+        };
+        foreach (string path in Directory.GetFiles(AppContext.BaseDirectory, "*.md", SearchOption.AllDirectories))
+        {
+            string[] lines = File.ReadAllLines(path);
+            int fences = lines.Count(line => line.TrimStart().StartsWith("```", StringComparison.Ordinal) ||
+                line.TrimStart().StartsWith("~~~", StringComparison.Ordinal));
+            Assert.Equal(2 * exercised.GetValueOrDefault(Path.GetFileName(path)), fences);
+        }
     }
 
     [Fact]
@@ -95,7 +126,7 @@ public sealed class ReadmeExample
         from += start.Length;
         int to = source.IndexOf(end, from, StringComparison.Ordinal);
         Assert.True(to > from);
-        var snippet = string.Join('\n', source[from..to].TrimEnd().Split('\n').Select(line => line[8..]));
+        var snippet = string.Join('\n', source[from..to].TrimEnd().Split('\n').Select(line => line.Length == 0 ? line : line[8..]));
         Assert.Equal("csharp\n" + snippet + "\n", blocks[1]);
     }
 }

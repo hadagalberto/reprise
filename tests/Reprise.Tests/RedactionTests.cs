@@ -11,6 +11,54 @@ public sealed class RedactionTests
     private const string Address = "https://api.example.test/v1";
     private const string Mask = "[REDACTED]";
 
+    [Fact]
+    public async Task BuiltInCredentialNamesAndUrlUserInformationStayOffDisk()
+    {
+        // The documented built-ins are the contract. Credential values are masked
+        // after decoding the name, and RFC 9110 excludes userinfo from HTTP targets.
+        // https://url.spec.whatwg.org/#concept-urlencoded-parser
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-4.2.4
+        // RFC 3986 §6.2.2.2 permits normalization of escaped unreserved characters in URLs.
+        // https://www.rfc-editor.org/rfc/rfc3986.html#section-6.2.2.2
+        string[] headers = ["Authorization", "Proxy-Authorization", "Cookie", "x-api-key", "api-key", "x-goog-api-key",
+            "x-stainless-api-key", "OpenAI-Organization", "OpenAI-Organization-Id", "OpenAI-Project", "OpenAI-Project-Id",
+            "Anthropic-Organization", "Anthropic-Organization-Id", "Anthropic-Workspace", "Anthropic-Workspace-Id",
+            "Anthropic-Project", "Anthropic-Project-Id"];
+        string[] keys = ["key", "api_key", "api-key", "apikey", "access_token", "refresh_token", "id_token",
+            "token", "password", "client_secret", "sig", "signature"];
+        const string formType = "application/x-www-form-urlencoded";
+        const string secret = "synthetic-sentinel";
+        string queryAndForm = string.Join('&', keys.Select(key => key.ToUpperInvariant() + "=" + secret)) + "&ke%79=" + secret + "&keep=ok";
+        string masked = queryAndForm.Replace(secret, "%5BREDACTED%5D", StringComparison.Ordinal);
+        var token = TestContext.Current.CancellationToken;
+        using var cassette = new TestCassette();
+        using var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+            Task.FromResult(HandlerTests.Reply(queryAndForm, formType)));
+        using var request = new HttpRequestMessage(HttpMethod.Post,
+            new Uri("https://synthetic-user:synthetic-password@api.example.test/v1?" + queryAndForm + "#synthetic-fragment"))
+        {
+            Content = Content(Utf8(queryAndForm), formType),
+        };
+        foreach (string header in headers)
+        {
+            Assert.True(request.Headers.TryAddWithoutValidation(header.ToLowerInvariant(), secret));
+        }
+
+        using var response = await record.SendAsync(request, token);
+        Assert.Equal(queryAndForm, await response.Content.ReadAsStringAsync(token));
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        foreach (string original in new[] { secret, "synthetic-user", "synthetic-password", "synthetic-fragment" })
+        {
+            Assert.DoesNotContain(original, disk, StringComparison.Ordinal);
+        }
+        var exchange = JsonElement.Parse(disk).GetProperty("exchanges")[0];
+        var recordedRequest = exchange.GetProperty("request");
+        Assert.Empty(recordedRequest.GetProperty("headers").EnumerateObject());
+        Assert.Equal(Address + "?" + masked.Replace("ke%79=", "key=", StringComparison.Ordinal), recordedRequest.GetProperty("url").GetString());
+        Assert.Equal(masked, recordedRequest.GetProperty("body").GetProperty("text").GetString());
+        Assert.Equal(masked, exchange.GetProperty("response").GetProperty("body").GetProperty("text").GetString());
+    }
+
     [Property(MaxTest = 50)]
     public async Task SecretNeverReachesCassetteOrReplay(byte[] suffix)
     {

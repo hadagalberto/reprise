@@ -25,7 +25,7 @@ var options = new RepriseOptions
 };
 ```
 
-Pass these options to `RepriseHandler`. JSONPath selects values in JSON documents, including individual NDJSON records, assembled SSE data and JSON embedded in supported form and base64 values. Each selected value becomes the string `[REDACTED]`. Select an enclosing object if its member names also contain secrets. [RFC 9535](https://www.rfc-editor.org/rfc/rfc9535.html)
+Pass these options to `RepriseHandler`. JSONPath selects values in declared JSON documents and individual NDJSON records. It also selects from JSON objects and arrays in assembled SSE data and supported form or base64 values. Each selected value becomes the string `[REDACTED]`. Select an enclosing object if its member names also contain secrets. [RFC 9535](https://www.rfc-editor.org/rfc/rfc9535.html)
 
 Body regexes use .NET regular expressions and replace the whole match with `[REDACTED]`. They run on text, decoded JSON strings and member names, form fields, SSE data and other SSE lines, and one layer of standalone base64 or base64url in a body or a text value. Reprise checks both LF-joined and concatenated SSE data lines. It rebuilds parsed stream metadata from the sanitized wire so both cassette representations reflect the substitutions. [Base64 and base64url](https://www.rfc-editor.org/rfc/rfc4648.html#section-4), [SSE parsing](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream)
 
@@ -35,4 +35,4 @@ With body rules active, Reprise omits a body if it cannot decode it, parse decla
 
 - Body rules are opt-in. Unknown credential names, secrets in path segments or other headers such as `Location`, HTTP reason phrases, and values outside configured body rules can remain in cassettes or miss diagnostics. Provider profiles change matching and have no effect on which JSON fields are persisted.
 - Bodies are buffered. General binary formats, compressed bodies, multipart fields, nested encodings, and secrets split across separate SSE events or tool-call deltas have no general redaction guarantee. Test each representation that your provider emits.
-- Opening an older cassette applies your rules to the in-memory copy. A successful Auto save also sanitizes carried-forward exchanges. Older files, backups, logs, SDK telemetry and the original live traffic can still hold the original data.
+- Opening an older cassette applies your rules to the in-memory copy. A successful Auto save also sanitizes carried-forward exchanges. Older files, backups, logs, SDK telemetry and the original live traffic can still hold the original data. Cassette parse errors and custom matcher diagnostics are outside miss-diff redaction.

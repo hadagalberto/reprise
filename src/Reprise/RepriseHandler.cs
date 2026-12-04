@@ -123,7 +123,8 @@ public sealed class RepriseHandler : DelegatingHandler
             session.Commit(request, recorded, key);
         }
 
-        if (request.Method == "HEAD" || response.StatusCode is System.Net.HttpStatusCode.NoContent or System.Net.HttpStatusCode.NotModified)
+        if (request.Method == "HEAD" || response.StatusCode is System.Net.HttpStatusCode.NoContent or
+            System.Net.HttpStatusCode.ResetContent or System.Net.HttpStatusCode.NotModified)
         {
             try
             {

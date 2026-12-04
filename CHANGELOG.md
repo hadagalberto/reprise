@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added deterministic tests for parallel recording, concurrent replay and process termination during an atomic write.
+- Added Linux Native AOT record/replay smoke coverage and a manual pack dry run that retains packages as workflow artifacts.
+- Established public API baselines for all five libraries and documented request matching, cassette durability and redaction limitations.
+- Fixed response recording after transport or write failures and added header-only recording for HTTP 205 responses.
+- Added validation for malformed HTTP metadata and stream entries in cassettes.
 - Added Microsoft.Extensions.AI chat and embedding recording and replay, including streamed updates and token usage.
 - Added per-test cassette fixtures for xUnit v3, NUnit and MSTest with data-row naming and replay diagnostics.
 - Added the local `reprise` tool for listing, showing, auditing, pruning, reporting usage and validating cassette versions.

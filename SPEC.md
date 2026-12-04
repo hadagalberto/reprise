@@ -72,6 +72,14 @@ Each framework exposes a fixture factory that reads class, method and arguments 
 
 Prune takes a caller-supplied completed-run manifest with the run start and the relative paths used. The start protects cassettes written during or after the run. The CLI validates candidates before deleting and keeps the manifest available for review. V1 is the first supported version, so migrate validates v1 without rewriting it and rejects unknown versions. CI runs all three native test hosts and runs the existing core coverage gate through the xUnit host, which owns the coverage collector. [CLI commands](docs/cli.md)
 
+## Milestone 4 decisions
+
+Atomic replacement uses a writer callback internally so a test child process can stop inside the same write operation used by production. The child flushes an incomplete document and is terminated before rename. Tests cover both an existing destination and a first write. Abrupt process termination can leave a temporary file. Filesystem power-loss durability is outside this guarantee. Parallel tests cover isolation across paths, completion in a different order from request start, and exactly-once replay consumption in a shared session.
+
+Responses with status 205 are recorded at headers because HTTP defines no content for that status. An unsuccessful body read or save ends the recording attempt, including when an OpenAI terminal frame was already seen, so disposal cannot commit an exchange whose read or write failed. The v1 reader validates HTTP method tokens, version syntax and structured stream entries so malformed manually edited recordings fail at load time. The cassette version remains 1. [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)
+
+CI keeps the 90% core line coverage gate on all three operating systems. The Linux Native AOT job compiles and runs a separate public API consumer with reflection-based JSON disabled. It checks redaction, cassette persistence, matching and exact SSE replay bytes against a synthetic provider. The initial API surface is baselined for all five libraries. The separate pack workflow is manual and only has a dry-run path, which retains packages as workflow artifacts.
+
 ## Quality bar
 
 - net10.0, nullable, warnings as errors, analyzers, PublicApiAnalyzers, SourceLink, deterministic; trimming/AOT-compatible core (`IsAotCompatible=true`, no reflection-based JSON: System.Text.Json source generation) proven by an AOT publish smoke test in CI on Linux.

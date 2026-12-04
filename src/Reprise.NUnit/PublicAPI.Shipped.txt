@@ -1,1 +1,3 @@
 #nullable enable
+Reprise.NUnit.Cassette
+static Reprise.NUnit.Cassette.ForCurrentTest(string? directory = null, string! callerFilePath = "") -> Reprise.CassetteFixture!

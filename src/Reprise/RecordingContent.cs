@@ -80,7 +80,7 @@ internal sealed class RecordingContent : HttpContent
         private readonly MemoryStream captured = new();
         private readonly List<RecordedChunk>? chunks = clock is null ? null : [];
         private long previousTimestamp;
-        private bool committed;
+        private bool recordingFinished;
         private bool disposed;
 
         public override bool CanRead => original.CanRead;
@@ -93,9 +93,17 @@ internal sealed class RecordingContent : HttpContent
 
         public override int Read(Span<byte> buffer)
         {
-            int read = original.Read(buffer);
-            Capture(buffer, read);
-            return read;
+            try
+            {
+                int read = original.Read(buffer);
+                Capture(buffer, read);
+                return read;
+            }
+            catch
+            {
+                recordingFinished = true;
+                throw;
+            }
         }
 
         public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
@@ -103,14 +111,22 @@ internal sealed class RecordingContent : HttpContent
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            int read = await original.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            Capture(buffer.Span, read);
-            return read;
+            try
+            {
+                int read = await original.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+                Capture(buffer.Span, read);
+                return read;
+            }
+            catch
+            {
+                recordingFinished = true;
+                throw;
+            }
         }
 
         private void Capture(ReadOnlySpan<byte> buffer, int read)
         {
-            if (committed || buffer.IsEmpty)
+            if (recordingFinished || buffer.IsEmpty)
             {
                 return;
             }
@@ -132,8 +148,8 @@ internal sealed class RecordingContent : HttpContent
 
         private void Commit()
         {
+            recordingFinished = true;
             commit(captured.ToArray(), chunks?.Count > 0 ? chunks.ToArray() : null);
-            committed = true;
         }
 
         public override void Flush() => throw new NotSupportedException();
@@ -150,7 +166,7 @@ internal sealed class RecordingContent : HttpContent
                 {
                     // OpenAI Chat SDKs may stop at the documented terminal event without observing EOF.
                     // https://platform.openai.com/docs/api-reference/chat/create
-                    if (!committed && checkChatTerminator &&
+                    if (!recordingFinished && checkChatTerminator &&
                         SseCodec.Parse(captured.GetBuffer().AsSpan(0, (int)captured.Length)).LastOrDefault()
                             is { Base64: null, Event: "message", Data: "[DONE]" })
                     {

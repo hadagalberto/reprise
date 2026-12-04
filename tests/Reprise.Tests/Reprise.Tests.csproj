@@ -19,9 +19,10 @@
     <ProjectReference Include="../../src/Reprise.Extensions.AI/Reprise.Extensions.AI.csproj" />
     <ProjectReference Include="../../src/Reprise.Xunit/Reprise.Xunit.csproj" />
     <ProjectReference Include="../../src/Reprise.Cli/Reprise.Cli.csproj" />
+    <ProjectReference Include="../Reprise.AtomicWriteProbe/Reprise.AtomicWriteProbe.csproj" />
     <None Include="../../schema/cassette.schema.json" Link="cassette.schema.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../README.md;../../README.pt-BR.md" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="../../docs/redaction.md;../../docs/cli.md" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../docs/**/*.md" Link="%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="ReadmeExample.cs" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

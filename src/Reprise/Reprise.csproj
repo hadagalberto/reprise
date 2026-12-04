@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Reprise.Tests" />
+    <InternalsVisibleTo Include="Reprise.AtomicWriteProbe" />
     <InternalsVisibleTo Include="Reprise.Extensions.AI" />
     <InternalsVisibleTo Include="Reprise.Cli" />
     <InternalsVisibleTo Include="Reprise.Xunit" />

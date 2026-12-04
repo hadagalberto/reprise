@@ -135,15 +135,34 @@ public sealed class CassetteSerializationTests
     [InlineData("""{ "kind": "json", "json": null, "unexpected": null }""")]
     [InlineData("""{ "kind": "sse", "sse": [{ "wire": "data: one\n\n", "base64": "AAEC" }] }""")]
     [InlineData("""{ "kind": "sse", "sse": [{}] }""")]
+    [InlineData("""{ "kind": "sse", "sse": [{ "wire": "data: one\n\n", "event": "message" }] }""")]
+    [InlineData("""{ "kind": "sse", "sse": [{ "wire": "retry: 1\n\n", "retry": "-1" }] }""")]
+    [InlineData("""{ "kind": "ndjson", "ndjson": [{ "wire": "null" }] }""")]
+    [InlineData("""{ "kind": "ndjson", "ndjson": [{ "wire": "null\nnull\n" }] }""")]
+    [InlineData("""{ "kind": "ndjson", "ndjson": [{ "wire": "invalid\n" }] }""")]
     public void CassetteReaderRejectsInvalidBodyRepresentations(string invalidBody)
     {
         // Cassette v1 requires one payload matching its kind and one wire
         // representation per SSE frame. Unknown properties are rejected.
         // '?' is outside the RFC 4648 base64 alphabet.
         // https://www.rfc-editor.org/rfc/rfc4648.html#section-4
+        // A nonblank NDJSON item is one LF-terminated JSON value: https://github.com/ndjson/ndjson-spec#3-functional-specification
         using var file = new TestCassette();
         WriteFixture(file, CassetteJson.Replace("""{ "kind": "json", "json": null }""", invalidBody, StringComparison.Ordinal));
 
+        Assert.Throws<InvalidDataException>(() => CassetteStore.Read(file.Pathname));
+    }
+
+    [Theory]
+    [InlineData("\"POST\"", "\"POST BAD\"")]
+    [InlineData("\"2.0\"", "\" 2.0 \"")]
+    public void CassetteReaderRejectsInvalidHttpMetadata(string before, string after)
+    {
+        // RFC 9110 §9.1 requires a token for the method. The v1 schema allows only
+        // decimal version components separated by literal dots.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-9.1
+        using var file = new TestCassette();
+        WriteFixture(file, CassetteJson.Replace(before, after, StringComparison.Ordinal));
         Assert.Throws<InvalidDataException>(() => CassetteStore.Read(file.Pathname));
     }
 

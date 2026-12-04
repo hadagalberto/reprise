@@ -1,9 +1,1 @@
 #nullable enable
-Reprise.Extensions.AI.RepriseChatClientBuilderExtensions
-Reprise.Extensions.AI.RepriseEmbeddingGeneratorBuilderExtensions
-static Reprise.Extensions.AI.RepriseChatClientBuilderExtensions.UseReprise(this Microsoft.Extensions.AI.ChatClientBuilder! builder, string! cassettePath) -> Microsoft.Extensions.AI.ChatClientBuilder!
-static Reprise.Extensions.AI.RepriseChatClientBuilderExtensions.UseReprise(this Microsoft.Extensions.AI.ChatClientBuilder! builder, string! cassettePath, Reprise.RepriseOptions? options) -> Microsoft.Extensions.AI.ChatClientBuilder!
-static Reprise.Extensions.AI.RepriseChatClientBuilderExtensions.UseReprise(this Microsoft.Extensions.AI.ChatClientBuilder! builder, Reprise.CassetteFixture! cassette, Reprise.RepriseOptions? options) -> Microsoft.Extensions.AI.ChatClientBuilder!
-static Reprise.Extensions.AI.RepriseEmbeddingGeneratorBuilderExtensions.UseReprise<TInput, TEmbedding>(this Microsoft.Extensions.AI.EmbeddingGeneratorBuilder<TInput, TEmbedding!>! builder, string! cassettePath) -> Microsoft.Extensions.AI.EmbeddingGeneratorBuilder<TInput, TEmbedding!>!
-static Reprise.Extensions.AI.RepriseEmbeddingGeneratorBuilderExtensions.UseReprise<TInput, TEmbedding>(this Microsoft.Extensions.AI.EmbeddingGeneratorBuilder<TInput, TEmbedding!>! builder, string! cassettePath, Reprise.RepriseOptions? options) -> Microsoft.Extensions.AI.EmbeddingGeneratorBuilder<TInput, TEmbedding!>!
-static Reprise.Extensions.AI.RepriseEmbeddingGeneratorBuilderExtensions.UseReprise<TInput, TEmbedding>(this Microsoft.Extensions.AI.EmbeddingGeneratorBuilder<TInput, TEmbedding!>! builder, Reprise.CassetteFixture! cassette, Reprise.RepriseOptions? options) -> Microsoft.Extensions.AI.EmbeddingGeneratorBuilder<TInput, TEmbedding!>!

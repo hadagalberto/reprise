@@ -56,3 +56,24 @@ jobs:
           }
           Write-Output "Reprise line coverage: $covered of $total lines (at least 90%)."
       - run: dotnet pack -c Release --no-build
+
+  native-aot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: true
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Compile Native AOT smoke application
+        run: >-
+          dotnet publish tests/Reprise.AotSmoke/Reprise.AotSmoke.csproj
+          -c Release -r linux-x64 -p:PublishAot=true -warnaserror -o artifacts/native-aot
+      - name: Record and replay with the native executable
+        timeout-minutes: 1
+        run: ./artifacts/native-aot/Reprise.AotSmoke artifacts/native-aot/cassette.json
