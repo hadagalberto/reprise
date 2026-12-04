@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NUnit3TestAdapter" />
+    <PackageReference Include="coverlet.MTP" PrivateAssets="all" />
     <ProjectReference Include="../../src/Reprise.NUnit/Reprise.NUnit.csproj" />
   </ItemGroup>
 </Project>

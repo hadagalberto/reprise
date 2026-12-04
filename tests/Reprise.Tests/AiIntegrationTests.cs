@@ -219,6 +219,140 @@ public sealed class AiIntegrationTests(ITestOutputHelper output)
         static RepriseOptions Options(RepriseMode mode) => new() { Mode = mode, Profile = ProviderProfile.OpenAI };
     }
 
+    [Fact]
+    public async Task PassthroughCallsTheInnerClientsWithoutACassette()
+    {
+        // Passthrough forwards each call and neither reads nor writes the cassette.
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        var options = new RepriseOptions { Mode = RepriseMode.Passthrough };
+        string credential = "example-credential-" + "123456";
+        using var chat = new ChatClientBuilder(new SyntheticChat()).UseReprise(cassette.Pathname, options).Build();
+        var response = await chat.GetResponseAsync(Messages("hello", credential), ChatOptions("first"), token);
+        Assert.Equal("reply " + credential, response.Text);
+        Assert.Equal("unconfigured-raw-metadata", response.RawRepresentation);
+        var updates = new List<string>();
+        await foreach (var update in chat.GetStreamingResponseAsync(Messages("hello", credential), ChatOptions("first"), token))
+        {
+            updates.Add(update.Text);
+        }
+        Assert.Equal(["one", " two", ""], updates);
+
+        using var embeddings = new EmbeddingGeneratorBuilder<string, Embedding<float>>(new SyntheticEmbedding())
+            .UseReprise(cassette.Pathname, options).Build();
+        var generated = await embeddings.GenerateAsync(["first embedding-credential-123", "second"],
+            new EmbeddingGenerationOptions { Dimensions = 2 }, token);
+        Assert.Equal(2, generated.Count);
+        Assert.False(File.Exists(cassette.Pathname));
+    }
+
+    [Fact]
+    public async Task StringPathChatAndFixtureEmbeddingOverloadsShareTheCassetteRules()
+    {
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        string credential = "example-credential-" + "123456";
+        using (var record = new ChatClientBuilder(new SyntheticChat()).UseReprise(cassette.Pathname).Build())
+        {
+            // Without options the default Auto mode records the first call.
+            Assert.Equal("reply " + credential, (await record.GetResponseAsync(Messages("hello", credential), ChatOptions("first"), token)).Text);
+        }
+        using (var replay = new ChatClientBuilder(new SyntheticChat(offline: true)).UseReprise(cassette.Pathname).Build())
+        {
+            Assert.Equal("reply " + credential, (await replay.GetResponseAsync(Messages("hello", credential), ChatOptions("first"), token)).Text);
+        }
+
+        var fixture = Reprise.Xunit.Cassette.ForCurrentTest(Path.GetDirectoryName(cassette.Pathname)!);
+        using var generator = new EmbeddingGeneratorBuilder<string, Embedding<float>>(new SyntheticEmbedding(offline: true))
+            .UseReprise(fixture, new RepriseOptions { Mode = RepriseMode.Replay }).Build();
+        var miss = await Assert.ThrowsAsync<CassetteMissException>(() => generator.GenerateAsync(["absent"], cancellationToken: token));
+        Assert.Contains(miss.Message, output.Output, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("chat", "null", "The cassette contains a null AI response.")]
+    [InlineData("chat", "\"text\"", "The cassette response cannot be restored as the expected AI type.")]
+    [InlineData("chat-stream", "{}", "The cassette response does not contain a typed AI stream.")]
+    public async Task RejectsRecordedResponsesThatDoNotMatchTheTypedContract(string operation, string json, string message)
+    {
+        // A hand-edited typed exchange must fail with a cassette error instead of returning a default value.
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        string credential = "example-credential-" + "123456";
+        var options = new RepriseOptions { Mode = RepriseMode.Record };
+        using (var record = new ChatClientBuilder(new SyntheticChat()).UseReprise(cassette.Pathname, options).Build())
+        {
+            if (operation == "chat")
+            {
+                await record.GetResponseAsync(Messages("hello", credential), ChatOptions("first"), token);
+            }
+            else
+            {
+                await foreach (var update in record.GetStreamingResponseAsync(Messages("hello", credential), ChatOptions("first"), token))
+                {
+                    Assert.NotNull(update);
+                }
+            }
+        }
+        var document = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(cassette.Pathname, token))!;
+        var response = document["exchanges"]![0]!["response"]!;
+        response["contentHeaders"] = System.Text.Json.Nodes.JsonNode.Parse("""{"Content-Type":["application/json"]}""");
+        response["body"] = System.Text.Json.Nodes.JsonNode.Parse("{\"kind\":\"json\",\"json\":" + json + "}");
+        response.AsObject().Remove("chunks");
+        await File.WriteAllTextAsync(cassette.Pathname, document.ToJsonString(), token);
+
+        using var replay = new ChatClientBuilder(new SyntheticChat(offline: true))
+            .UseReprise(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay }).Build();
+        var error = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        {
+            if (operation == "chat")
+            {
+                await replay.GetResponseAsync(Messages("hello", credential), ChatOptions("first"), token);
+            }
+            else
+            {
+                await foreach (var update in replay.GetStreamingResponseAsync(Messages("hello", credential), ChatOptions("first"), token))
+                {
+                    Assert.NotNull(update);
+                }
+            }
+        });
+        Assert.Equal(message, error.Message);
+    }
+
+    [Fact]
+    public async Task HostedToolDeclarationsParticipateInMatching()
+    {
+        // Hosted tool inputs and limits change what the provider does, so they are part of the request.
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        ChatMessage[] messages = [new(ChatRole.User, "use hosted tools")];
+        using (var record = new ChatClientBuilder(new DelegateChat(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant, "hosted"))))
+            .UseReprise(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record }).Build())
+        {
+            await record.GetResponseAsync(messages, Tools(5), token);
+        }
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        Assert.Contains(typeof(HostedCodeInterpreterTool).FullName!, disk, StringComparison.Ordinal);
+        Assert.Contains(typeof(HostedFileSearchTool).FullName!, disk, StringComparison.Ordinal);
+        Assert.Contains(typeof(HostedImageGenerationTool).FullName!, disk, StringComparison.Ordinal);
+
+        using var replay = new ChatClientBuilder(new SyntheticChat(offline: true))
+            .UseReprise(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Replay, AnyOrder = true }).Build();
+        await Assert.ThrowsAsync<CassetteMissException>(() => replay.GetResponseAsync(messages, Tools(6), token));
+        Assert.Equal("hosted", (await replay.GetResponseAsync(messages, Tools(5), token)).Text);
+
+        static ChatOptions Tools(int maximum) => new()
+        {
+            Tools =
+            [
+                new HostedCodeInterpreterTool(),
+                new HostedFileSearchTool { MaximumResultCount = maximum },
+                new HostedImageGenerationTool(),
+            ],
+        };
+    }
+
     private static void AssertUsage(string path, string expected)
     {
         string directory = Path.GetDirectoryName(path)!;

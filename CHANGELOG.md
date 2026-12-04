@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Enforced the 90% line coverage gate for every shipped library across the xUnit, NUnit and MSTest hosts.
+- Fixed test fixture names that depended on the machine's time zone for local `DateTime` rows, and named rows that contain NaN or infinities.
 - Added deterministic tests for parallel recording, concurrent replay and process termination during an atomic write.
 - Added Linux Native AOT record/replay smoke coverage and a manual pack dry run that retains packages as workflow artifacts.
 - Established public API baselines for all five libraries and documented request matching, cassette durability and redaction limitations.

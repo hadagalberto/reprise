@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="MSTest.TestAdapter" />
+    <PackageReference Include="coverlet.MTP" PrivateAssets="all" />
     <ProjectReference Include="../../src/Reprise.MSTest/Reprise.MSTest.csproj" />
   </ItemGroup>
 </Project>

@@ -1,7 +1,7 @@
 {
   "platformOptions": {
     "Coverlet": {
-      "include": "[Reprise]*",
+      "include": "[Reprise]*,[Reprise.Cli]*,[Reprise.Extensions.AI]*,[Reprise.MSTest]*,[Reprise.NUnit]*,[Reprise.Xunit]*",
       "format": "cobertura",
       "excludeAssembliesWithoutSources": "None"
     }

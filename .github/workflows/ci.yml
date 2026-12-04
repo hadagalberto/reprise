@@ -27,34 +27,22 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet build -warnaserror -c Release
       - run: dotnet format --verify-no-changes --no-restore
-      - run: dotnet test -c Release --no-build
-      - name: Measure core coverage using the xUnit test host
+      - name: Run every test host with coverage
         shell: pwsh
         run: |
           $results = Join-Path $env:GITHUB_WORKSPACE (Join-Path artifacts/coverage ([Guid]::NewGuid().ToString('N')))
-          dotnet test --project tests/Reprise.Tests/Reprise.Tests.csproj -c Release --no-build --coverlet --results-directory $results
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $projects = @(Get-ChildItem -Path tests -Recurse -Filter '*.Tests.csproj')
+          if ($projects.Count -eq 0) { throw 'No test projects were found.' }
+          foreach ($project in $projects) {
+            dotnet test --project $project.FullName -c Release --no-build --coverlet --results-directory (Join-Path $results $project.BaseName)
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           "REPRISE_COVERAGE_RESULTS=$results" >> $env:GITHUB_ENV
+          "REPRISE_TEST_HOSTS=$($projects.Count)" >> $env:GITHUB_ENV
 
-      - name: Enforce 90% line coverage
+      - name: Enforce 90% line coverage for every shipped library
         shell: pwsh
-        run: |
-          $reports = @(Get-ChildItem -LiteralPath $env:REPRISE_COVERAGE_RESULTS -File -Filter 'coverage.cobertura.*.xml')
-          if ($reports.Count -ne 1) {
-            throw "Expected one Cobertura report, found $($reports.Count)."
-          }
-
-          [xml]$report = Get-Content -LiteralPath $reports[0].FullName -Raw
-          $packages = @($report.SelectNodes('/coverage/packages/package'))
-          $covered = [int]$report.coverage.'lines-covered'
-          $total = [int]$report.coverage.'lines-valid'
-          if ($packages.Count -ne 1 -or $packages[0].name -cne 'Reprise' -or $total -le 0 -or $covered -lt 0 -or $covered -gt $total) {
-            throw "The Cobertura report contains no usable line counts for Reprise."
-          }
-          if (100L * $covered -lt 90L * $total) {
-            throw "Reprise line coverage was $covered of $total lines. Expected at least 90%."
-          }
-          Write-Output "Reprise line coverage: $covered of $total lines (at least 90%)."
+        run: ./eng/assert-coverage.ps1 -ResultsDirectory $env:REPRISE_COVERAGE_RESULTS -ExpectedReports $env:REPRISE_TEST_HOSTS -Minimum 90
       - run: dotnet pack -c Release --no-build
 
   native-aot:

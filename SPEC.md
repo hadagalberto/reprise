@@ -70,7 +70,7 @@ Typed AI exchanges reuse cassette v1 with synthetic `reprise-ai://local/` reques
 
 Each framework exposes a fixture factory that reads class, method and arguments directly from the active test context. This keeps row names independent of runner display names and sends diagnostics to the test that owns the session. The default directory is discovered from the test source path or build output, with an explicit override for relocated test assemblies. [Test framework fixtures](docs/test-frameworks.md)
 
-Prune takes a caller-supplied completed-run manifest with the run start and the relative paths used. The start protects cassettes written during or after the run. The CLI validates candidates before deleting and keeps the manifest available for review. V1 is the first supported version, so migrate validates v1 without rewriting it and rejects unknown versions. CI runs all three native test hosts and runs the existing core coverage gate through the xUnit host, which owns the coverage collector. [CLI commands](docs/cli.md)
+Prune takes a caller-supplied completed-run manifest with the run start and the relative paths used. The start protects cassettes written during or after the run. The CLI validates candidates before deleting and keeps the manifest available for review. V1 is the first supported version, so migrate validates v1 without rewriting it and rejects unknown versions. CI runs all three native test hosts with the coverage collector. [CLI commands](docs/cli.md)
 
 ## Milestone 4 decisions
 
@@ -78,7 +78,7 @@ Atomic replacement uses a writer callback internally so a test child process can
 
 Responses with status 205 are recorded at headers because HTTP defines no content for that status. An unsuccessful body read or save ends the recording attempt, including when an OpenAI terminal frame was already seen, so disposal cannot commit an exchange whose read or write failed. The v1 reader validates HTTP method tokens, version syntax and structured stream entries so malformed manually edited recordings fail at load time. The cassette version remains 1. [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)
 
-CI keeps the 90% core line coverage gate on all three operating systems. The Linux Native AOT job compiles and runs a separate public API consumer with reflection-based JSON disabled. It checks redaction, cassette persistence, matching and exact SSE replay bytes against a synthetic provider. The initial API surface is baselined for all five libraries. The separate pack workflow is manual and only has a dry-run path, which retains packages as workflow artifacts.
+CI enforces the 90% line coverage gate on all three operating systems. The Linux Native AOT job compiles and runs a separate public API consumer with reflection-based JSON disabled. It checks redaction, cassette persistence, matching and exact SSE replay bytes against a synthetic provider. The initial API surface is baselined for all five libraries. The separate pack workflow is manual and only has a dry-run path, which retains packages as workflow artifacts.
 
 ## Quality bar
 
@@ -87,3 +87,9 @@ CI keeps the 90% core line coverage gate on all three operating systems. The Lin
 - CI (GitHub Actions): ubuntu, windows, macos; build, format check, tests, coverage gate, pack (artifacts only, never pushed), AOT smoke.
 - Docs: README (en) + README.pt-BR.md, docs/ for cassette format, matching, redaction (with limitations), providers, test frameworks, CLI, CHANGELOG. Every README code sample compiled and run by a test.
 - Nothing published to NuGet. A release workflow may exist but only `workflow_dispatch` with dry run by default.
+
+## Review 2026-12 decisions
+
+The coverage gate covers every shipped library, not only the core. Each test host (xUnit, NUnit, MSTest) collects Cobertura data for all `Reprise*` libraries. `eng/assert-coverage.ps1` merges line hits across hosts and requires at least 90% for every project under `src/`. A missing report, a missing library or a library with no measured lines fails the job. The core figure still includes generated serializer code, which has lower coverage than the hand-written code. [Review findings](docs/REVIEW-2026-12.md)
+
+Test fixture names are portable across machines. A local `DateTime` row is hashed as wall-clock text, and NaN and infinities are hashed as JSON strings. Other values keep their System.Text.Json form, so existing names for those rows are unchanged.
