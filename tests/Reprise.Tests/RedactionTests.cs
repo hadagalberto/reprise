@@ -8,6 +8,73 @@ namespace Reprise.Tests;
 
 public sealed class RedactionTests
 {
+    [Fact]
+    public async Task RedactsBothJoinedAndConcatenatedSecretsInTheSameSseEvent()
+    {
+        // WHATWG HTML §9.2.6 joins each event's data lines with LF. An application can also
+        // concatenate those lines, so both forms covered by the documented rules must be safe.
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        const string wire = "data: standalone-secret\r\ndata: divided-\rdata: secret\n\n";
+        var endpoint = new Uri(Address);
+        var rules = new RedactionOptions { BodyRegexPatterns = ["standalone-secret|divided-secret"] };
+        using (var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply(wire, "text/event-stream"))),
+        }))
+        {
+            Assert.Equal(wire, await record.GetStringAsync(endpoint, token));
+        }
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        Assert.DoesNotContain("standalone-secret", disk, StringComparison.Ordinal);
+        Assert.DoesNotContain("divided-", disk, StringComparison.Ordinal);
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        Assert.Equal("data: [REDACTED]\n\n", await replay.GetStringAsync(endpoint, token));
+    }
+
+    [Theory]
+    [InlineData("Pw", "^\\?$", "W1JFREFDVEVEXQ")]
+    [InlineData("Pz8", "^\\?\\?$", "W1JFREFDVEVEXQ")]
+    [InlineData("Pw==", "^\\?$", "W1JFREFDVEVEXQ==")]
+    public void RedactsSingleAndTwoByteBase64Values(string encoded, string pattern, string safe)
+    {
+        // RFC 4648 §§4–5: '?' and '??' encode to Pw== and Pz8=, and base64url can omit padding.
+        // The UTF-8 bytes of [REDACTED] encode to W1JFREFDVEVEXQ==.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-5
+        var rules = new RedactionOptions { BodyRegexPatterns = [pattern] };
+        var redactor = new Redactor(rules);
+        var mediaType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        string result = Encoding.UTF8.GetString(redactor.Body(Encoding.UTF8.GetBytes($$"""{"value":"{{encoded}}"}"""), mediaType, encoded: false));
+        Assert.Equal(safe, JsonElement.Parse(result).GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void ARegexMatchOnTheEncodedValueCannotHideADecodedMatch()
+    {
+        // RFC 4648 §4 encodes the bytes ABC as QUJD, then starts a new 24-bit group.
+        // Masking the first group must not leave the subsequent encoded secret intact.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-4
+        const string secret = "synthetic-decoded-secret";
+        const string prefix = "QUJD";
+        string suffix = Convert.ToBase64String(Encoding.UTF8.GetBytes(secret));
+        var redactor = new Redactor(new RedactionOptions { BodyRegexPatterns = [prefix, secret] });
+        var type = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        byte[] body = Encoding.UTF8.GetBytes($$"""{"value":"{{prefix}}{{suffix}}"}""");
+        Assert.Equal("[REDACTED]", JsonElement.Parse(redactor.Body(body, type, encoded: false)).GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void RegexTimeoutOmitsTheUninspectedBody()
+    {
+        // .NET documents a RegexMatchTimeoutException for bounded backtracking.
+        // https://learn.microsoft.com/dotnet/standard/base-types/backtracking-in-regular-expressions#limit-the-size-of-input
+        // The assertion concerns the fallback bytes, independent of elapsed wall-clock time.
+        var redactor = new Redactor(new RedactionOptions { BodyRegexPatterns = ["^(a+)+$"] });
+        var type = new System.Net.Http.Headers.MediaTypeHeaderValue("text/plain");
+        byte[] body = Encoding.UTF8.GetBytes(new string('a', 4096) + "!");
+        Assert.Empty(redactor.Body(body, type, encoded: false));
+    }
     private const string Address = "https://api.example.test/v1";
     private const string Mask = "[REDACTED]";
 
@@ -59,7 +126,7 @@ public sealed class RedactionTests
         Assert.Equal(masked, exchange.GetProperty("response").GetProperty("body").GetProperty("text").GetString());
     }
 
-    [Property(MaxTest = 50)]
+    [Property(MaxTest = 50, Replay = "409,503")]
     public async Task SecretNeverReachesCassetteOrReplay(byte[] suffix)
     {
         for (int variant = 0; variant < 11; variant++)
@@ -342,6 +409,64 @@ public sealed class RedactionTests
         Assert.DoesNotContain("legacy-secret", disk, StringComparison.Ordinal);
         Assert.Equal("public", JsonElement.Parse(disk).GetProperty("exchanges")[1].GetProperty("response")
             .GetProperty("body").GetProperty("sse")[0].GetProperty("data").GetString());
+    }
+
+    [Fact]
+    public async Task EncodedSseIdsAreRedactedInWireAndInheritedMetadata()
+    {
+        // RFC 4648 §4 defines the standalone encoding. WHATWG §9.2.6 remembers an
+        // accepted ID for subsequent events that omit the field.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-4
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        const string marker = "synthetic-private-id";
+        string encoded = Convert.ToBase64String(Utf8(marker));
+        string wire = $"id: {encoded}\ndata: one\n\ndata: two\n\n";
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        var rules = new RedactionOptions { BodyRegexPatterns = [marker] };
+        using var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply(wire, "text/event-stream"))),
+        });
+        Assert.Equal(wire, await record.GetStringAsync(new Uri(Address), token));
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        Assert.DoesNotContain(encoded, disk, StringComparison.Ordinal);
+        var frames = JsonElement.Parse(disk).GetProperty("exchanges")[0].GetProperty("response").GetProperty("body").GetProperty("sse");
+        string safeId = Convert.ToBase64String(Utf8(Mask));
+        Assert.All(frames.EnumerateArray(), frame => Assert.Equal(safeId, frame.GetProperty("id").GetString()));
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        Assert.Equal($"id: {safeId}\ndata: one\n\ndata: two\n\n", await replay.GetStringAsync(new Uri(Address), token));
+    }
+
+    [Property(MaxTest = 48, Replay = "43,101")]
+    public bool SseTextFieldsRedactBase64Variants(byte choice, bool urlSafe, bool padded)
+    {
+        // RFC 4648 §§4–5 define the two alphabets. Convert supplies the encoding oracle.
+        // The initial "???" forces a '/' in the standard encoding for every case.
+        // WHATWG SSE strips one optional space after the field colon.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-5
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        // The replacement differs by 12 UTF-8 bytes, so the same padding applies.
+        const string secret = "synthetic-private-keys";
+        string suffix = new('x', choice % 5);
+        string ending = new[] { "\n", "\r", "\r\n" }[choice % 3];
+        string prefix = choice % 2 == 0 ? "id: " : "event:";
+        string input = Encode("???" + secret + suffix);
+        string expected = Encode("???" + Mask + suffix);
+        var redactor = new Redactor(new RedactionOptions { BodyRegexPatterns = [secret] });
+        byte[] wire = Utf8(prefix + input + ending + "data: plain" + ending + ending);
+        byte[] actual = redactor.Body(wire, new("text/event-stream"), encoded: false);
+        return Utf8(prefix + expected + ending + "data: plain" + ending + ending).AsSpan().SequenceEqual(actual);
+
+        string Encode(string value)
+        {
+            string result = Convert.ToBase64String(Utf8(value));
+            if (urlSafe)
+            {
+                result = result.Replace('+', '-').Replace('/', '_');
+            }
+            return padded ? result : result.TrimEnd('=');
+        }
     }
 
     private static byte[] Utf8(string value) => Encoding.UTF8.GetBytes(value);

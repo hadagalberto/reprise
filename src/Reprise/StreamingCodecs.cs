@@ -155,7 +155,7 @@ internal static class NdjsonCodec
                 throw new JsonException("NDJSON must be UTF-8.", error);
             }
 
-            JsonElement json = line.IsEmpty ? default : JsonElement.Parse(wire.AsSpan(0, wire.Length - delimiterLength));
+            JsonElement json = line.IsEmpty ? default : CassetteBody.ParseJson(wire.AsSpan(0, wire.Length - delimiterLength));
             lines.Add(new NdjsonLine(wire, json));
             bytes = bytes[(lf + 1)..];
         }

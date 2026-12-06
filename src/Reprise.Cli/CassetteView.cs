@@ -53,7 +53,7 @@ internal static class CassetteView
     {
         try
         {
-            return JsonElement.Parse(value);
+            return CassetteBody.ParseJson(value);
         }
         catch (JsonException)
         {

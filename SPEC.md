@@ -95,3 +95,25 @@ The coverage gate covers every shipped library, not only the core. Each test hos
 Test fixture names are portable across machines. A local `DateTime` row is hashed as wall-clock text, and NaN and infinities are hashed as JSON strings. Other values keep their System.Text.Json form, so existing names for those rows are unchanged.
 
 Bodies with the `gzip`, `x-gzip`, `deflate` or `br` content codings are decoded before redaction and matching. Before this decision, a compressed response with any body rule was omitted, so replay returned an empty body, and a compressed request could only match byte for byte. The cassette stores the decoded body without `Content-Encoding` and `Content-Length`, and replay returns it identity-coded, which every HTTP client can read. Older cassettes that stored encoded bytes keep them unless a rule changes the decoded content. Unsupported or malformed codings still fail closed. [RFC 9110 §8.4.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4.1)
+
+## Independent audit decisions
+
+Decoding processes up to eight non-identity content-coding layers and up to 64 MiB of output per layer. A small encoded payload could otherwise expand until the test process runs out of memory, and repeated layers amplify decoding work. An over-budget or incomplete layer follows the existing opaque-body fallback. The live HTTP content is unaffected. Header-only responses preserve metadata about the selected representation, and a protocol switch or successful CONNECT records the HTTP handshake only. [RFC 9110 message content](https://www.rfc-editor.org/rfc/rfc9110.html#section-6.4.1)
+
+The v1 reader rejects duplicate metadata properties and ambiguous HTTP header maps. This prevents validation and redaction checks from silently discarding parts of an edited cassette. Provider JSON values can still contain duplicate members. Incomplete Unicode escapes that cannot be decoded as Unicode scalar values are treated as opaque wire data unless active redaction rules require omission. Miss diagnostics use the matcher's filtered JSON view and limit displayed path length. [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html)
+
+CI runs on push, pull request and manual dispatch, with NuGet caches separated by matrix platform and Native AOT runtime. The [independent audit](docs/AUDIT-CODEX-2026-12.md) records the requirement review, regression tests and remaining limitations.
+
+## Correctness and security pass decisions
+
+Cancellation observed before replay selection or recording commit leaves the exchange available or the previous cassette intact. Timed replay emits one Content-Length for the replayed bytes. Recording replaces CR, LF and NUL in captured header values with spaces, and the reader rejects stored values containing those characters. The recorder applies RFC 9110 to the captured copy so live transports still see the original content. [RFC 9110 field values](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5)
+
+Body redaction checks standalone base64 and base64url in SSE IDs and event names before deriving metadata. An event ID can be carried into every subsequent frame, so the recorder uses the existing v1 base64 representation if the sum of stored ID lengths in UTF-16 code units exceeds four times the wire byte count plus 65,536. This bounds the extra cassette data from inherited IDs while preserving the sanitized wire bytes. [WHATWG event-stream interpretation](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation)
+
+CLI output and replay miss diagnostics escape terminal controls and explicit direction controls in displayed data. This keeps display control sequences and report delimiters inside their fields. Text shown as a response body keeps tabs and line breaks. [ECMA-48](https://ecma-international.org/publications-and-standards/standards/ecma-48/), [Unicode bidirectional algorithm](https://www.unicode.org/reports/tr9/)
+
+## Robustness and documentation decisions
+
+CLI processing errors identify the input kind and escaped path or the invalid rule option. Raw parser errors can contain cassette payloads or rule text, so the CLI uses messages written for each expected failure. Exit codes retain their documented meanings. `stats` completes all arithmetic before writing the report so overflow cannot leave a table that appears complete. Replay and Auto report unsupported cassette versions with the supported version, and mode validation names the accepted `REPRISE_MODE` values without displaying the environment value. [CLI commands](docs/cli.md)
+
+The atomic writer checks cancellation after flushing and before replacement. Serialization and flushing can take time after a recording passes the session's cancellation check. The final check preserves the previous cassette when cancellation is observed before the rename. [Cassette recording lifecycle](docs/cassettes.md#format-and-recording-lifecycle)

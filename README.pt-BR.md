@@ -4,7 +4,7 @@ O Reprise grava trocas HTTP em cassetes JSON e as reproduz em testes no .NET 10.
 
 ## Gravar e reproduzir um cassete
 
-Adicione uma referência ao `Reprise` no projeto de testes .NET 10 e importe o namespace `Reprise`. Informe o caminho do cassete, um token de cancelamento e um `HttpMessageHandler` em `transport`. O exemplo grava com um transporte sintético que responde à URL de exemplo e depois reproduz a resposta salva em disco.
+Adicione uma referência ao `Reprise` no projeto de testes .NET 10 e importe o namespace `Reprise`. Informe o caminho do cassete, um token de cancelamento e um `HttpMessageHandler` em `transport`. O exemplo grava com um transporte sintético que responde à URL de exemplo e depois reproduz a resposta salva em disco. Deixe `REPRISE_MODE` sem valor ao executar as duas etapas para que cada handler use o modo configurado.
 
 ```csharp
 var endpoint = new Uri("https://api.example.test/v1");
@@ -37,4 +37,4 @@ Use a [integração com Microsoft.Extensions.AI](docs/extensions-ai.md) para cha
 
 ## Compilar a partir do código-fonte
 
-Use o SDK do .NET 10. `dotnet pack -c Release` gera os pacotes em `artifacts/packages` para uso local. O workflow manual **Pack dry run** gera os mesmos pacotes como artefatos do workflow.
+Use o SDK do .NET 10. Na raiz do repositório, `dotnet pack -c Release` gera os pacotes em `artifacts/packages` para uso local. O workflow manual **Pack dry run** gera os mesmos pacotes como artefatos do workflow. [Compilação, testes e verificação de formatação](CONTRIBUTING.md)

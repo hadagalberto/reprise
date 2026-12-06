@@ -29,7 +29,22 @@ public sealed class EnvironmentTests
     {
         using var variable = new EnvironmentVariable("REPRISE_MODE", value);
         using var cassette = new TestCassette();
-        Assert.Throws<ArgumentException>(() => new RepriseHandler(cassette.Pathname));
+        var error = Assert.Throws<ArgumentException>(() => new RepriseHandler(cassette.Pathname));
+        Assert.Contains("REPRISE_MODE", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Auto, Record, Replay or Passthrough", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InvalidOverrideDoesNotEchoTheEnvironmentValue()
+    {
+        // Environment settings can contain sensitive text or ECMA-48 escape sequences.
+        // https://ecma-international.org/publications-and-standards/standards/ecma-48/
+        using var variable = new EnvironmentVariable("REPRISE_MODE", "\u001b[2Jsynthetic-private-value");
+        using var cassette = new TestCassette();
+        var error = Assert.Throws<ArgumentException>(() => new RepriseHandler(cassette.Pathname));
+        Assert.Contains("REPRISE_MODE", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-private-value", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain('\u001b', error.Message);
     }
 
     [Fact]
@@ -50,6 +65,25 @@ public sealed class EnvironmentTests
         using var auto = new HttpClient(handler);
         Assert.Equal("cached", await HandlerTests.GetAsync(auto));
         await Assert.ThrowsAsync<CassetteMissException>(() => HandlerTests.GetAsync(auto, "/miss"));
+    }
+
+    [Fact]
+    public async Task AutoCanExplicitlyRecordOnCi()
+    {
+        // The CI gate applies only when FailOnCi is true. The synthetic transport
+        // defines the response that both the recording and offline replay must serve.
+        using var mode = new EnvironmentVariable("REPRISE_MODE", null);
+        using var ci = new EnvironmentVariable("CI", "true");
+        using var cassette = new TestCassette();
+        using (var auto = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { FailOnCi = false })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply("CI opt-in"))),
+        }))
+        {
+            Assert.Equal("CI opt-in", await HandlerTests.GetAsync(auto));
+        }
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        Assert.Equal("CI opt-in", await HandlerTests.GetAsync(replay));
     }
 
     private sealed class EnvironmentVariable(string key, string? value) : IDisposable

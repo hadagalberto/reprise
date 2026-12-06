@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -52,7 +53,7 @@ internal sealed record CassetteResponse(
             Content = content,
         };
         CassetteHttp.ApplyHeaders(Headers, response.Headers);
-        CassetteHttp.ApplyHeaders(ContentHeaders, content.Headers, recalculateLength: Body.Kind == "json");
+        CassetteHttp.ApplyHeaders(ContentHeaders, content.Headers, recalculateLength: content is StreamContent || Body.Kind == "json");
         CassetteHttp.ApplyHeaders(Trailers, response.TrailingHeaders);
         return response;
     }
@@ -60,9 +61,17 @@ internal sealed record CassetteResponse(
 
 internal static class CassetteHttp
 {
+    private static readonly SearchValues<char> ProhibitedFieldCharacters = SearchValues.Create("\r\n\0");
+
     public static Dictionary<string, string[]> CaptureHeaders(HttpHeaders? headers) =>
         headers?.NonValidated.OrderBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(header => header.Key, header => header.Value.ToArray(), StringComparer.OrdinalIgnoreCase) ?? [];
+            .ToDictionary(header => header.Key, header => header.Value.Select(NormalizeFieldValue).ToArray(),
+                StringComparer.OrdinalIgnoreCase) ?? [];
+
+    public static bool IsValidFieldValue(string value) => !value.AsSpan().ContainsAny(ProhibitedFieldCharacters);
+
+    private static string NormalizeFieldValue(string value) => IsValidFieldValue(value) ? value :
+        value.Replace('\r', ' ').Replace('\n', ' ').Replace('\0', ' ');
 
     public static void ApplyHeaders(Dictionary<string, string[]> headers, HttpHeaders destination, bool recalculateLength = false)
     {
@@ -103,11 +112,10 @@ internal static class CassetteHttp
         string.Equals(mediaType, "application/x-www-form-urlencoded", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsEncoded(HttpContentHeaders? headers) =>
-        headers?.ContentEncoding.Any(encoding => !encoding.Equals("identity", StringComparison.OrdinalIgnoreCase)) == true;
+        headers is not null && ContentCoding.Codings(headers.ContentEncoding).Any();
 
     public static bool IsEncoded(Dictionary<string, string[]> headers) =>
-        headers.Any(header => header.Key.Equals("Content-Encoding", StringComparison.OrdinalIgnoreCase) &&
-            header.Value.Any(value => !value.Equals("identity", StringComparison.OrdinalIgnoreCase)));
+        ContentCoding.Codings(headers).Any();
 }
 
 internal sealed record CassetteBody(
@@ -136,11 +144,16 @@ internal sealed record CassetteBody(
             if (CassetteHttp.IsJson(mediaType))
             {
                 var encoding = GetEncoding(contentType?.CharSet);
-                return new CassetteBody("json", Json: JsonElement.Parse(encoding.GetString(bytes)));
+                return new CassetteBody("json", Json: ParseJson(encoding.GetString(bytes)));
             }
             if (parseStreams && string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
             {
-                return new CassetteBody("sse", Sse: SseCodec.Parse(bytes));
+                var frames = SseCodec.Parse(bytes);
+                // A single wire ID can be inherited by every subsequent frame. Keep the
+                // wire opaque if the redundant IDs would grow the cassette disproportionately.
+                return frames.Sum(frame => (long)(frame.Id?.Length ?? 0)) <= 4L * bytes.Length + 64 * 1024
+                    ? new CassetteBody("sse", Sse: frames)
+                    : new CassetteBody("base64", Base64: bytes);
             }
             if (parseStreams && CassetteHttp.IsNdjson(mediaType))
             {
@@ -173,6 +186,54 @@ internal sealed record CassetteBody(
         "ndjson" => NdjsonCodec.Serialize(Ndjson!),
         _ => throw new InvalidDataException(string.Create(CultureInfo.InvariantCulture, $"Unknown cassette body kind '{Kind}'.")),
     };
+
+    internal static JsonElement ParseJson(ReadOnlySpan<char> text)
+    {
+        var json = JsonElement.Parse(text);
+        ValidateJsonStrings(json, text);
+        return json;
+    }
+
+    internal static void ValidateJsonStrings(JsonElement json, ReadOnlySpan<char> text)
+    {
+        if (!text.Contains("\\u", StringComparison.Ordinal))
+        {
+            return;
+        }
+        try
+        {
+            ReadStrings(json);
+        }
+        catch (InvalidOperationException error)
+        {
+            // The parser can retain escaped lone surrogates (RFC 8259 §8.2), but the JSON
+            // writer and comparator cannot use them. Let callers handle this as opaque data.
+            throw new JsonException("JSON contains invalid Unicode escapes.", error);
+        }
+
+        static void ReadStrings(JsonElement value)
+        {
+            switch (value.ValueKind)
+            {
+                case JsonValueKind.Object:
+                    foreach (var member in value.EnumerateObject())
+                    {
+                        _ = member.Name;
+                        ReadStrings(member.Value);
+                    }
+                    break;
+                case JsonValueKind.Array:
+                    foreach (var item in value.EnumerateArray())
+                    {
+                        ReadStrings(item);
+                    }
+                    break;
+                case JsonValueKind.String:
+                    _ = value.GetString();
+                    break;
+            }
+        }
+    }
 
     internal static string CompactJson(JsonElement json)
     {

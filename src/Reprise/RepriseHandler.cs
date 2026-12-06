@@ -41,7 +41,7 @@ public sealed class RepriseHandler : DelegatingHandler
 
         EnsureInnerHandler();
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        return RecordResponse(captured, response, (position, reservation));
+        return RecordResponse(captured, response, (position, reservation), cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -70,13 +70,16 @@ public sealed class RepriseHandler : DelegatingHandler
         using var copy = original is null ? null : new ByteArrayContent(bytes);
         if (copy is not null)
         {
-            CassetteHttp.ApplyHeaders(CassetteHttp.CaptureHeaders(original!.Headers), copy.Headers);
+            foreach (var header in original!.Headers.NonValidated)
+            {
+                copy.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            }
             request.Content = copy;
         }
         try
         {
             EnsureInnerHandler();
-            return RecordResponse(captured, base.Send(request, cancellationToken), (position, reservation));
+            return RecordResponse(captured, base.Send(request, cancellationToken), (position, reservation), cancellationToken);
         }
         finally
         {
@@ -110,42 +113,44 @@ public sealed class RepriseHandler : DelegatingHandler
     }
 
     private HttpResponseMessage RecordResponse(CassetteRequest request, HttpResponseMessage response,
-        (int Position, long Reservation) key)
+        (int Position, long Reservation) key, CancellationToken cancellationToken)
     {
         var original = response.Content;
-        void Commit(byte[] bytes, RecordedChunk[]? chunks)
+        void Commit(byte[] bytes, RecordedChunk[]? chunks, CancellationToken token)
         {
             var contentHeaders = CassetteHttp.CaptureHeaders(original.Headers);
             byte[] safe = session.Protection.ProtectBody(bytes, contentHeaders);
             var recorded = new CassetteResponse((int)response.StatusCode, response.Version.ToString(), response.ReasonPhrase,
                 session.Protection.CaptureHeaders(response.Headers), contentHeaders, session.Protection.CaptureHeaders(response.TrailingHeaders),
                 CassetteProtection.CaptureBody(safe, contentHeaders), ReferenceEquals(bytes, safe) ? chunks : null);
-            session.Commit(request, recorded, key);
+            session.Commit(request, recorded, key, token);
         }
 
-        if (request.Method == "HEAD" || response.StatusCode is System.Net.HttpStatusCode.NoContent or
-            System.Net.HttpStatusCode.ResetContent or System.Net.HttpStatusCode.NotModified)
+        try
         {
-            try
+            cancellationToken.ThrowIfCancellationRequested();
+            int status = (int)response.StatusCode;
+            if (request.Method == "HEAD" || status is >= 100 and < 200 || (request.Method == "CONNECT" && status is >= 200 and < 300) ||
+                response.StatusCode is System.Net.HttpStatusCode.NoContent or System.Net.HttpStatusCode.ResetContent or System.Net.HttpStatusCode.NotModified)
             {
-                Commit([], null);
+                Commit([], null, cancellationToken);
             }
-            catch
+            else
             {
-                response.Dispose();
-                throw;
+                string? mediaType = original.Headers.ContentType?.MediaType;
+                bool unencoded = !CassetteHttp.IsEncoded(original.Headers);
+                bool sse = unencoded && string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
+                bool timed = session.RecordTiming && (sse || (unencoded && CassetteHttp.IsNdjson(mediaType)));
+                bool checkChatTerminator = sse && ProviderMatching.IsChatCompletion(session.Profile, request.Method, new Uri(request.Url, UriKind.Absolute));
+                response.Content = new RecordingContent(original, Commit, timed ? session.Clock : null, checkChatTerminator);
             }
+            return response;
         }
-        else
+        catch
         {
-            string? mediaType = original.Headers.ContentType?.MediaType;
-            bool unencoded = !CassetteHttp.IsEncoded(original.Headers);
-            bool sse = unencoded && string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase);
-            bool timed = session.RecordTiming && (sse || (unencoded && CassetteHttp.IsNdjson(mediaType)));
-            bool checkChatTerminator = sse && ProviderMatching.IsChatCompletion(session.Profile, request.Method, new Uri(request.Url, UriKind.Absolute));
-            response.Content = new RecordingContent(original, Commit, timed ? session.Clock : null, checkChatTerminator);
+            response.Dispose();
+            throw;
         }
-        return response;
     }
 
     private void EnsureInnerHandler()

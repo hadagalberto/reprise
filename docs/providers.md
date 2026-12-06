@@ -1,6 +1,6 @@
 # Provider profiles
 
-Set `RepriseOptions.Profile` explicitly when recording and replaying. A profile changes the default request matcher for the endpoints below. The default matcher excludes headers, so idempotency keys and request IDs in HTTP headers do not affect matching. Endpoint URLs, routing query parameters such as Azure's `api-version`, and functional request fields such as model, tools, sampling and stream selection participate in matching. Profile exclusions are matching rules. Configure [redaction](redaction.md) for fields you need removed from disk.
+Set `RepriseOptions.Profile` explicitly when recording and replaying. It defaults to `ProviderProfile.None`. A profile changes the default request matcher for the POST operations below. The default matcher excludes headers, so idempotency keys and request IDs in HTTP headers do not affect matching. Endpoint URLs, routing query parameters such as Azure's `api-version`, and functional request fields such as model, tools, sampling and stream selection participate in matching. Configure redaction for fields you need removed from disk. [Redaction](redaction.md)
 
 | Profile | Operations and response format | Volatile request body fields |
 | --- | --- | --- |

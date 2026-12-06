@@ -1,22 +1,32 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Reprise;
 
 internal static class CassetteStore
 {
     internal const int CurrentVersion = 1;
+    private static readonly CassetteJsonContext ReadContext = new(new JsonSerializerOptions(CassetteJsonContext.Default.Options)
+    {
+        AllowDuplicateProperties = false,
+        Converters = { new PayloadJsonConverter() },
+    });
 
     public static CassetteExchange[] Read(string path, bool allowMissing = true)
     {
         try
         {
             using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            var cassette = JsonSerializer.Deserialize(input, CassetteJsonContext.Default.Cassette);
-            if (cassette is null || cassette.FormatVersion != CurrentVersion || cassette.Exchanges is null ||
-                !cassette.Exchanges.All(IsValid))
+            var cassette = JsonSerializer.Deserialize(input, ReadContext.Cassette);
+            if (cassette is not null && cassette.FormatVersion != CurrentVersion)
             {
-                throw new InvalidDataException($"Invalid or unsupported Reprise cassette '{path}'.");
+                throw new InvalidDataException(FormattableString.Invariant(
+                    $"Reprise cassette '{DiagnosticText.Escape(path)}' uses unsupported format version {cassette.FormatVersion}. This build supports format version {CurrentVersion}."));
+            }
+            if (cassette?.Exchanges is null || !cassette.Exchanges.All(IsValid))
+            {
+                throw new InvalidDataException($"Invalid Reprise cassette '{DiagnosticText.Escape(path)}'.");
             }
             return cassette.Exchanges;
         }
@@ -28,20 +38,21 @@ internal static class CassetteStore
         {
             return [];
         }
-        catch (JsonException error)
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
-            throw new InvalidDataException($"Invalid Reprise cassette '{path}'.", error);
+            // System.Text.Json can defer Unicode decoding until validation reads a string.
+            throw new InvalidDataException($"Invalid Reprise cassette '{DiagnosticText.Escape(path)}'.", error);
         }
     }
 
-    public static void Write(string path, CassetteExchange[] exchanges) =>
+    public static void Write(string path, CassetteExchange[] exchanges, CancellationToken cancellationToken = default) =>
         WriteAtomically(path, output =>
         {
             JsonSerializer.Serialize(output, new Cassette(CurrentVersion, exchanges), CassetteJsonContext.Default.Cassette);
             output.WriteByte((byte)'\n');
-        });
+        }, cancellationToken);
 
-    internal static void WriteAtomically(string path, Action<FileStream> write)
+    internal static void WriteAtomically(string path, Action<FileStream> write, CancellationToken cancellationToken = default)
     {
         string directory = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(directory);
@@ -54,6 +65,7 @@ internal static class CassetteStore
                 write(output);
                 output.Flush(flushToDisk: true);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, path, overwrite: true);
         }
         catch
@@ -65,7 +77,7 @@ internal static class CassetteStore
 
     private static bool IsValid(CassetteExchange? exchange) =>
         exchange?.Request is { } request &&
-        ValidMethod(request.Method) &&
+        ValidHttpToken(request.Method) &&
         Uri.TryCreate(request.Url, UriKind.Absolute, out _) &&
         ValidHeaders(request.Headers) &&
         ValidHeaders(request.ContentHeaders) &&
@@ -80,8 +92,8 @@ internal static class CassetteStore
         ValidBody(response.Body, response.ContentHeaders) &&
         ValidChunks(response);
 
-    private static bool ValidMethod(string method) => method.Length > 0 &&
-        method.All(character => char.IsAsciiLetterOrDigit(character) || "!#$%&'*+-.^_`|~".Contains(character, StringComparison.Ordinal));
+    private static bool ValidHttpToken(string token) => token.Length > 0 &&
+        token.All(character => char.IsAsciiLetterOrDigit(character) || "!#$%&'*+-.^_`|~".Contains(character, StringComparison.Ordinal));
 
     private static bool ValidChunks(CassetteResponse response) =>
         response.Chunks is null ||
@@ -90,8 +102,12 @@ internal static class CassetteStore
             response.Chunks.Sum(chunk => (long)chunk.Length) ==
                 response.Body.ToBytes(CassetteHttp.GetContentType(response.ContentHeaders)?.CharSet).Length);
 
-    private static bool ValidHeaders(Dictionary<string, string[]>? headers) =>
-        headers is not null && headers.All(header => header.Value is not null && header.Value.All(value => value is not null));
+    private static bool ValidHeaders(Dictionary<string, string[]>? headers)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return headers is not null && headers.All(header => ValidHttpToken(header.Key) && names.Add(header.Key) &&
+            header.Value is not null && header.Value.All(value => value is not null && CassetteHttp.IsValidFieldValue(value)));
+    }
 
     private static bool ValidBody(CassetteBody? body, Dictionary<string, string[]> headers)
     {
@@ -110,14 +126,25 @@ internal static class CassetteStore
 
         return body.Kind switch
         {
-            "json" => body.Json.ValueKind != JsonValueKind.Undefined && ValidEncoding(headers, body.Json.GetRawText()),
+            "json" => body.Json.ValueKind != JsonValueKind.Undefined && ValidStoredJson(body.Json, headers),
             "text" => body.Text is not null && ValidEncoding(headers, body.Text),
             "base64" => body.Base64 is not null,
             "sse" => body.Sse?.All(ValidSseFrame) == true,
-            "ndjson" => body.Ndjson?.All(line => line?.Wire is not null &&
+            "ndjson" => body.Ndjson?.All(line => line?.Wire is not null && ValidStoredJson(line.Json) &&
                 NdjsonCodec.Parse(Encoding.UTF8.GetBytes(line.Wire)).Length == 1) == true,
             _ => false,
         };
+    }
+
+    private static bool ValidStoredJson(JsonElement json, Dictionary<string, string[]>? headers = null)
+    {
+        if (json.ValueKind == JsonValueKind.Undefined)
+        {
+            return true;
+        }
+        string text = json.GetRawText();
+        CassetteBody.ValidateJsonStrings(json, text);
+        return headers is null || ValidEncoding(headers, text);
     }
 
     private static bool ValidSseFrame(SseFrame? frame) =>
@@ -137,5 +164,16 @@ internal static class CassetteStore
         {
             return false;
         }
+    }
+
+    // Payload values belong to the provider. Keep their duplicate members for existing
+    // cassettes while rejecting duplicate cassette metadata that could hide stored data.
+    private sealed class PayloadJsonConverter : JsonConverter<JsonElement>
+    {
+        public override JsonElement Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            JsonElement.ParseValue(ref reader);
+
+        public override void Write(Utf8JsonWriter writer, JsonElement value, JsonSerializerOptions options) =>
+            value.WriteTo(writer);
     }
 }

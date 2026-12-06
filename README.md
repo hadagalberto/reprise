@@ -4,7 +4,7 @@ Reprise records HTTP exchanges into JSON cassettes and replays them in .NET 10 t
 
 ## Record and replay a cassette
 
-Reference `Reprise` in your .NET 10 test project and import the `Reprise` namespace. Supply a cassette path, a cancellation token and an `HttpMessageHandler` as `transport`. This example records through a synthetic transport that serves the example URL, then replays from disk.
+Reference `Reprise` in your .NET 10 test project and import the `Reprise` namespace. Supply a cassette path, a cancellation token and an `HttpMessageHandler` as `transport`. This example records through a synthetic transport that serves the example URL, then replays from disk. Leave `REPRISE_MODE` unset when running both parts so each handler uses its configured mode.
 
 ```csharp
 var endpoint = new Uri("https://api.example.test/v1");
@@ -37,4 +37,4 @@ Use [Microsoft.Extensions.AI integration](docs/extensions-ai.md) for typed chat 
 
 ## Build from source
 
-Build with the .NET 10 SDK. `dotnet pack -c Release` creates the packages in `artifacts/packages` for local use. The manual **Pack dry run** workflow produces the same packages as workflow artifacts.
+Build with the .NET 10 SDK. From the repository root, `dotnet pack -c Release` creates the packages in `artifacts/packages` for local use. The manual **Pack dry run** workflow produces the same packages as workflow artifacts. [Build, test and format checks](CONTRIBUTING.md)

@@ -1,5 +1,4 @@
 using System.CommandLine;
-using System.Globalization;
 using System.Text.Json;
 
 namespace Reprise.Cli;
@@ -14,24 +13,24 @@ internal static class CliApplication
         {
             foreach (var (_, relative) in CassetteFiles.Enumerate(path))
             {
-                output.WriteLine(relative);
+                output.WriteLine(DiagnosticText.Escape(relative));
             }
             return 0;
         });
         Add("show", "Show exchanges and assemble streamed text.", "cassette", (path, _) =>
         {
-            foreach (var exchange in CassetteStore.Read(path, allowMissing: false))
+            foreach (var exchange in CassetteFiles.ReadCassette(path))
             {
-                output.WriteLine($"{exchange.Request.Method} {exchange.Request.Url}");
+                output.WriteLine($"{exchange.Request.Method} {DiagnosticText.Escape(exchange.Request.Url)}");
                 output.WriteLine(FormattableString.Invariant($"HTTP {exchange.Response.StatusCode}"));
-                output.WriteLine(CassetteView.Render(exchange.Response));
+                output.WriteLine(DiagnosticText.Escape(CassetteView.Render(exchange.Response), multiline: true));
             }
             return 0;
         });
         Add("migrate", "Validate a cassette and apply any supported format upgrades.", "cassette", (path, _) =>
         {
             // Version 1 is the first supported format, so successful validation needs no rewrite.
-            CassetteStore.Read(path, allowMissing: false);
+            CassetteFiles.ReadCassette(path);
             output.WriteLine(FormattableString.Invariant($"Cassette already uses format version {CassetteStore.CurrentVersion}."));
             return 0;
         });
@@ -84,7 +83,7 @@ internal static class CliApplication
         {
             foreach (var problem in parsed.Errors)
             {
-                error.WriteLine(problem.Message);
+                error.WriteLine(DiagnosticText.Escape(problem.Message));
             }
             return 2;
         }
@@ -102,11 +101,21 @@ internal static class CliApplication
                 {
                     return action(result.GetValue(argument)!, result);
                 }
+                catch (CliInputException failure)
+                {
+                    error.WriteLine($"{name}: {failure.Message}");
+                    return 1;
+                }
+                catch (OverflowException)
+                {
+                    error.WriteLine($"{name}: a numeric value or total is too large.");
+                    return 1;
+                }
                 catch (Exception failure) when (failure is IOException or InvalidDataException or UnauthorizedAccessException
-                    or JsonException or ArgumentException or NotSupportedException or OverflowException)
+                    or JsonException or ArgumentException or NotSupportedException)
                 {
                     // Parser and redaction exceptions can embed the contents of a cassette or a rule.
-                    error.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{name}: unable to process the supplied files or options."));
+                    error.WriteLine($"{name}: unable to process the supplied files or options.");
                     return 1;
                 }
             });
@@ -117,3 +126,6 @@ internal static class CliApplication
     private static Option<string[]> Rules(string name, string description) =>
         new(name) { Arity = ArgumentArity.OneOrMore, Description = description + " May be repeated." };
 }
+
+// Only messages constructed from safe guidance and escaped paths can reach stderr here.
+internal sealed class CliInputException(string message) : Exception(message);
