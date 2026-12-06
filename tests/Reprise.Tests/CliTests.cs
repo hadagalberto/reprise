@@ -171,6 +171,95 @@ public sealed class CliTests
         Assert.Equal(1, Run("show", cassette.Pathname).Code);
     }
 
+    [Theory]
+    [InlineData("{\"Content-Type\":[\"text/plain\"],\"content-type\":[\"application/json\"]}")]
+    [InlineData("{\"Bad Header\":[\"value\"]}")]
+    public void MigrateRejectsInvalidOrAmbiguousHttpHeaderMaps(string headers)
+    {
+        // RFC 9110 §§5.1–5.2: field names are case-insensitive tokens. The cassette
+        // represents a field with multiple values as one array, not two conflicting keys.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-5.1
+        using var cassette = new TestCassette();
+        string invalid = StreamCassette.Replace("\"contentHeaders\":{\"Content-Type\":[\"application/x-ndjson\"]}",
+            "\"contentHeaders\":" + headers, StringComparison.Ordinal);
+        Write(cassette, invalid);
+        Assert.Equal(1, Run("migrate", cassette.Pathname).Code);
+        Assert.Equal(invalid, File.ReadAllText(cassette.Pathname));
+    }
+
+    [Fact]
+    public void RedactCheckDoesNotSilentlyAcceptDuplicateCassetteMembers()
+    {
+        // RFC 8259 §4 warns that readers can discard an earlier duplicate member. A
+        // malformed cassette must fail validation rather than appear clean after data is lost.
+        // https://www.rfc-editor.org/rfc/rfc8259.html#section-4
+        using var cassette = new TestCassette();
+        const string synthetic = "synthetic-private-header";
+        string invalid = StreamCassette.Replace("\"headers\":{}", "\"headers\":{\"Authorization\":[\"" + synthetic + "\"]},\"headers\":{}",
+            StringComparison.Ordinal);
+        string directory = Write(cassette, invalid);
+        var check = Run("redact", "--check", directory);
+        Assert.Equal(1, check.Code);
+        Assert.DoesNotContain(synthetic, check.Output + check.Error, StringComparison.Ordinal);
+        Assert.Equal(invalid, File.ReadAllText(cassette.Pathname));
+    }
+
+    [Fact]
+    public void PruneKeepsTheNamedFileWhenTheFilesystemDistinguishesCase()
+    {
+        // Use File.Exists as the filesystem oracle: Linux, APFS volumes and NTFS directories
+        // can have different case rules. A manifest names a path as the filesystem resolves it.
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette);
+        string uppercase = Path.Combine(directory, "Example.json");
+        string log = Path.Combine(directory, "run.json");
+        bool canCoexist = !File.Exists(uppercase);
+        if (canCoexist)
+        {
+            File.WriteAllText(uppercase, StreamCassette);
+            File.SetLastWriteTimeUtc(uppercase, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        }
+        File.SetLastWriteTimeUtc(cassette.Pathname, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        File.WriteAllText(log, """{"startedAtUtc":"2021-01-01T00:00:00Z","used":["Example.json"]}""");
+
+        var prune = Run("prune", directory, "--unused-since", log);
+        Assert.Equal(0, prune.Code);
+        Assert.Equal(canCoexist ? "example.json\n" : "", prune.Output);
+        Assert.Equal(!canCoexist, File.Exists(cassette.Pathname));
+        Assert.True(File.Exists(uppercase));
+    }
+
+    [Fact]
+    public void StatsExcludesOnlyTheSuppliedPriceFile()
+    {
+        // The filesystem tells us whether a differently cased path opens the same file.
+        // On a case-sensitive directory a separate cassette must still contribute its usage.
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette);
+        string upper = Path.Combine(directory, "Prices.json");
+        string lower = Path.Combine(directory, "prices.json");
+        File.WriteAllText(upper, PublishedJsonExample(0));
+        bool canCoexist = !File.Exists(lower);
+        if (canCoexist)
+        {
+            File.WriteAllText(lower, StreamCassette);
+        }
+        var stats = Run("stats", directory, "--prices", canCoexist ? upper : lower);
+        Assert.Equal(0, stats.Code);
+        Assert.Contains(canCoexist ? "Total\t2000\t4000\t6000" : "Total\t1000\t2000\t3000", stats.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ResponseFilesCannotSupplyCliArguments()
+    {
+        // System.CommandLine expands @response-file arguments by default. A file containing
+        // the valid --help option must still be rejected when passed as one token.
+        // https://learn.microsoft.com/dotnet/standard/commandline/syntax#response-files
+        using var cassette = new TestCassette();
+        Write(cassette, "--help");
+        Assert.Equal(2, Run("@" + cassette.Pathname).Code);
+    }
+
     private static string Write(TestCassette cassette, string data)
     {
         string directory = Path.GetDirectoryName(cassette.Pathname)!;

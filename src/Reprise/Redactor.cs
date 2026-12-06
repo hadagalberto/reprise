@@ -156,7 +156,7 @@ internal sealed class Redactor(RedactionOptions options)
     {
         try
         {
-            _ = JsonElement.Parse(value.TrimStart('\uFEFF'));
+            _ = CassetteBody.ParseJson(value.TrimStart('\uFEFF'));
             return true;
         }
         catch (JsonException)
@@ -168,7 +168,7 @@ internal sealed class Redactor(RedactionOptions options)
     private string RewriteText(string text, bool decodeBase64)
     {
         string safe = ReplaceMatches(text);
-        if (safe != text || !decodeBase64 || !TryDecodeBase64(text, out var bytes, out bool urlSafe))
+        if (!decodeBase64 || !TryDecodeBase64(text, out var bytes, out bool urlSafe))
         {
             return safe;
         }
@@ -180,7 +180,7 @@ internal sealed class Redactor(RedactionOptions options)
             rewritten = RewriteValue(decoded, json: false, decodeBase64: false);
             if (decoded == rewritten)
             {
-                return text;
+                return safe;
             }
         }
         catch (DecoderFallbackException)
@@ -190,9 +190,16 @@ internal sealed class Redactor(RedactionOptions options)
             string lossy = Encoding.UTF8.GetString(bytes);
             if (ReplaceMatches(lossy) == lossy)
             {
-                return text;
+                return safe;
             }
             rewritten = Mask;
+        }
+
+        if (safe != text)
+        {
+            // Both views contained matches. Re-encoding could restore the matched text,
+            // while substituting into the original could keep encoded fragments intact.
+            return Mask;
         }
 
         string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(rewritten));
@@ -207,7 +214,7 @@ internal sealed class Redactor(RedactionOptions options)
     {
         bytes = [];
         urlSafe = false;
-        if (text.Length < 4 || text.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('+' or '/' or '-' or '_' or '=')))
+        if (text.Length < 2 || text.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('+' or '/' or '-' or '_' or '=')))
         {
             return false;
         }
@@ -247,7 +254,7 @@ internal sealed class Redactor(RedactionOptions options)
         string safe = ReplaceMatches(text);
         if (safe != text)
         {
-            _ = JsonElement.Parse(safe);
+            _ = CassetteBody.ParseJson(safe);
         }
         return safe;
     }
@@ -389,9 +396,10 @@ internal sealed class Redactor(RedactionOptions options)
         try
         {
             safe = RewriteValue(data, json: false, decodeBase64: true);
-            if (safe == data && dataLines.Length > 1)
+            if (dataLines.Length > 1)
             {
-                string compact = string.Concat(dataLines.Select(line => line.Data));
+                // A substitution in the joined view can leave a second match split over lines.
+                string compact = safe.Replace("\n", "", StringComparison.Ordinal);
                 if (RewriteText(compact, decodeBase64: true) != compact)
                 {
                     safe = Mask;

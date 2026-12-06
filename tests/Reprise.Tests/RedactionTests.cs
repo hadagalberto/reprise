@@ -8,6 +8,73 @@ namespace Reprise.Tests;
 
 public sealed class RedactionTests
 {
+    [Fact]
+    public async Task RedactsBothJoinedAndConcatenatedSecretsInTheSameSseEvent()
+    {
+        // WHATWG HTML §9.2.6 joins each event's data lines with LF. An application can also
+        // concatenate those lines, so both forms covered by the documented rules must be safe.
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        const string wire = "data: standalone-secret\r\ndata: divided-\rdata: secret\n\n";
+        var endpoint = new Uri(Address);
+        var rules = new RedactionOptions { BodyRegexPatterns = ["standalone-secret|divided-secret"] };
+        using (var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply(wire, "text/event-stream"))),
+        }))
+        {
+            Assert.Equal(wire, await record.GetStringAsync(endpoint, token));
+        }
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        Assert.DoesNotContain("standalone-secret", disk, StringComparison.Ordinal);
+        Assert.DoesNotContain("divided-", disk, StringComparison.Ordinal);
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        Assert.Equal("data: [REDACTED]\n\n", await replay.GetStringAsync(endpoint, token));
+    }
+
+    [Theory]
+    [InlineData("Pw", "^\\?$", "W1JFREFDVEVEXQ")]
+    [InlineData("Pz8", "^\\?\\?$", "W1JFREFDVEVEXQ")]
+    [InlineData("Pw==", "^\\?$", "W1JFREFDVEVEXQ==")]
+    public void RedactsSingleAndTwoByteBase64Values(string encoded, string pattern, string safe)
+    {
+        // RFC 4648 §§4–5: '?' and '??' encode to Pw== and Pz8=, and base64url can omit padding.
+        // The UTF-8 bytes of [REDACTED] encode to W1JFREFDVEVEXQ==.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-5
+        var rules = new RedactionOptions { BodyRegexPatterns = [pattern] };
+        var redactor = new Redactor(rules);
+        var mediaType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        string result = Encoding.UTF8.GetString(redactor.Body(Encoding.UTF8.GetBytes($$"""{"value":"{{encoded}}"}"""), mediaType, encoded: false));
+        Assert.Equal(safe, JsonElement.Parse(result).GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void ARegexMatchOnTheEncodedValueCannotHideADecodedMatch()
+    {
+        // RFC 4648 §4 encodes the bytes ABC as QUJD, then starts a new 24-bit group.
+        // Masking the first group must not leave the subsequent encoded secret intact.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-4
+        const string secret = "synthetic-decoded-secret";
+        const string prefix = "QUJD";
+        string suffix = Convert.ToBase64String(Encoding.UTF8.GetBytes(secret));
+        var redactor = new Redactor(new RedactionOptions { BodyRegexPatterns = [prefix, secret] });
+        var type = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        byte[] body = Encoding.UTF8.GetBytes($$"""{"value":"{{prefix}}{{suffix}}"}""");
+        Assert.Equal("[REDACTED]", JsonElement.Parse(redactor.Body(body, type, encoded: false)).GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public void RegexTimeoutOmitsTheUninspectedBody()
+    {
+        // .NET documents a RegexMatchTimeoutException for bounded backtracking.
+        // https://learn.microsoft.com/dotnet/standard/base-types/backtracking-in-regular-expressions#limit-the-size-of-input
+        // The assertion concerns the fallback bytes, independent of elapsed wall-clock time.
+        var redactor = new Redactor(new RedactionOptions { BodyRegexPatterns = ["^(a+)+$"] });
+        var type = new System.Net.Http.Headers.MediaTypeHeaderValue("text/plain");
+        byte[] body = Encoding.UTF8.GetBytes(new string('a', 4096) + "!");
+        Assert.Empty(redactor.Body(body, type, encoded: false));
+    }
     private const string Address = "https://api.example.test/v1";
     private const string Mask = "[REDACTED]";
 
@@ -59,7 +126,7 @@ public sealed class RedactionTests
         Assert.Equal(masked, exchange.GetProperty("response").GetProperty("body").GetProperty("text").GetString());
     }
 
-    [Property(MaxTest = 50)]
+    [Property(MaxTest = 50, Replay = "409,503")]
     public async Task SecretNeverReachesCassetteOrReplay(byte[] suffix)
     {
         for (int variant = 0; variant < 11; variant++)

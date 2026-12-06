@@ -6,28 +6,64 @@ namespace Reprise.Tests;
 
 public sealed class CompletionTests
 {
-    // RFC 9110 §§15.3.5, 15.3.6 and 15.4.5 define these status codes without content.
-    // https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.6
+    // RFC 9110 §6.4.1, §9.3.6 and §15.3.6 define these responses without content.
+    // https://www.rfc-editor.org/rfc/rfc9110.html#section-6.4.1
     [Theory]
     [InlineData(HttpStatusCode.NoContent)]
     [InlineData(HttpStatusCode.ResetContent)]
     [InlineData(HttpStatusCode.NotModified)]
-    public async Task BodylessStatusIsRecordedWhenOnlyHeadersAreRead(HttpStatusCode status)
+    [InlineData(HttpStatusCode.SwitchingProtocols)]
+    [InlineData(HttpStatusCode.OK, "CONNECT")]
+    public async Task BodylessStatusIsRecordedWhenOnlyHeadersAreRead(HttpStatusCode status, string method = "GET")
     {
         var token = TestContext.Current.CancellationToken;
         using var cassette = new TestCassette();
         var endpoint = new Uri("https://api.example.test/v1");
         using (var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
             Task.FromResult(new HttpResponseMessage(status))))
-        using (var live = await record.GetAsync(endpoint, HttpCompletionOption.ResponseHeadersRead, token))
+        using (var request = new HttpRequestMessage(new HttpMethod(method), endpoint))
+        using (var live = await record.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token))
         {
             Assert.Equal(status, live.StatusCode);
             Assert.True(File.Exists(cassette.Pathname));
         }
         using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
-        using var copy = await replay.GetAsync(endpoint, token);
+        using var replayRequest = new HttpRequestMessage(new HttpMethod(method), endpoint);
+        using var copy = await replay.SendAsync(replayRequest, token);
         Assert.Equal(status, copy.StatusCode);
         Assert.Empty(await copy.Content.ReadAsByteArrayAsync(token));
+    }
+
+    [Theory]
+    [InlineData("HEAD", HttpStatusCode.OK)]
+    [InlineData("GET", HttpStatusCode.NotModified)]
+    public async Task BodylessResponseKeepsMetadataAboutTheSelectedRepresentation(string method, HttpStatusCode status)
+    {
+        // RFC 9110 §§8.4 and 8.6 allow HEAD and 304 to describe the encoded representation
+        // that a GET/200 would return, including its length, even though no bytes follow.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        var endpoint = new Uri("https://api.example.test/v1");
+        using (var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+        {
+            var response = new HttpResponseMessage(status) { Content = new ByteArrayContent([]) };
+            response.Content.Headers.ContentEncoding.Add("gzip");
+            response.Content.Headers.ContentLength = 1024;
+            return Task.FromResult(response);
+        }))
+        using (var request = new HttpRequestMessage(new HttpMethod(method), endpoint))
+        using (await record.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token))
+        {
+            Assert.True(File.Exists(cassette.Pathname));
+        }
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        using var replayRequest = new HttpRequestMessage(new HttpMethod(method), endpoint);
+        using var replayed = await replay.SendAsync(replayRequest, HttpCompletionOption.ResponseHeadersRead, token);
+        Assert.Equal(status, replayed.StatusCode);
+        Assert.Equal(1024, replayed.Content.Headers.ContentLength);
+        Assert.Equal(["gzip"], replayed.Content.Headers.ContentEncoding);
+        Assert.Empty(await replayed.Content.ReadAsByteArrayAsync(token));
     }
 
     // The OpenAI Chat reference places the last usage chunk before the SSE [DONE] event.

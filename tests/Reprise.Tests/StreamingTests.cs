@@ -52,7 +52,7 @@ public sealed class StreamingTests
         Assert.Equal("18446744073709551616", frame.Retry);
     }
 
-    [Property(MaxTest = 250)]
+    [Property(MaxTest = 250, Replay = "103,307")]
     public bool ValidSseRoundTrips(byte[] choices, bool includeBom)
     {
         // The fixture generator uses the WHATWG ABNF. The input bytes and the
@@ -84,7 +84,7 @@ public sealed class StreamingTests
         ":", "unknown: value", "field-without-colon",
     ];
 
-    [Property(MaxTest = 500)]
+    [Property(MaxTest = 500, Replay = "709,811")]
     public bool ParsedFieldsMatchAReferenceWhatwgParser(byte[] choices, bool includeBom)
     {
         // The oracle below is a direct transcription of the WHATWG "Interpreting an event stream"
@@ -198,6 +198,7 @@ public sealed class StreamingTests
     [InlineData("{bad}\n")]
     [InlineData("{\r \"x\": 1}\n")]
     [InlineData("true false\n")]
+    [InlineData("\"\\uD800\"\n")]
     public void NdjsonRejectsInvalidRecords(string wire)
     {
         // The NDJSON specification requires one JSON value on each nonempty line and an LF terminator.

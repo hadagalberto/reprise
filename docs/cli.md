@@ -31,7 +31,7 @@ Supply the UTC timestamp from the start of a successful, complete test run and l
 {"startedAtUtc":"2021-01-01T00:00:00Z","used":["kept.json"]}
 ```
 
-Run prune against an idle cassette directory. It treats the manifest as authoritative and cannot track concurrent changes or tell whether the suite used a cassette omitted from the manifest.
+Run prune against an idle cassette directory. It treats the manifest as authoritative and cannot track concurrent changes or tell whether the suite used a cassette omitted from the manifest. Use the exact casing from `reprise ls` on filesystems where names can differ by case.
 
 ## Exit codes
 
@@ -42,4 +42,4 @@ Run prune against an idle cassette directory. It treats the manifest as authorit
 | 2 | Invalid command-line usage. |
 | 3 | The redaction check found content that would be removed or rewritten by the supplied rules. |
 
-`redact --check` reports candidate paths. Its coverage depends on the same supported representations and configured rules as recording. `show` displays stored content, which can include secrets in manually edited or older cassettes. [Redaction and known limitations](redaction.md)
+`redact --check` reports candidate paths. Its coverage depends on the same supported representations and configured rules as recording. Invalid cassette metadata, including duplicate properties, produces a processing error. `show` displays stored content, which can include secrets in manually edited or older cassettes. [Redaction and known limitations](redaction.md)

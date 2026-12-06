@@ -27,6 +27,10 @@ public readonly struct ReplayTiming
 
     internal TimeSpan GetDelay(long ticks)
     {
+        if (factor == 1)
+        {
+            return TimeSpan.FromTicks(ticks);
+        }
         double scaled = ticks * factor;
         return scaled >= long.MaxValue ? TimeSpan.MaxValue : TimeSpan.FromTicks((long)scaled);
     }
@@ -83,11 +87,22 @@ internal sealed class TimedReplayStream(byte[] bytes, RecordedChunk[] chunks, Re
             return;
         }
 
-        var remaining = timing.GetDelay(chunks[chunkIndex].DelayTicks);
-        while (remaining > MaxTimerDelay)
+        var delay = timing.GetDelay(chunks[chunkIndex].DelayTicks);
+        var remaining = delay;
+        if (remaining > MaxTimerDelay)
         {
-            await Task.Delay(MaxTimerDelay, clock, cancellationToken).ConfigureAwait(false);
-            remaining -= MaxTimerDelay;
+            long start = clock.GetTimestamp();
+            do
+            {
+                await Task.Delay(MaxTimerDelay, clock, cancellationToken).ConfigureAwait(false);
+                remaining -= MaxTimerDelay;
+                var elapsed = clock.GetElapsedTime(start);
+                if (elapsed > delay - remaining)
+                {
+                    remaining = delay - elapsed;
+                }
+            }
+            while (remaining > MaxTimerDelay);
         }
         if (remaining > TimeSpan.Zero)
         {

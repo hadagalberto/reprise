@@ -52,9 +52,36 @@ public sealed class MissDiffTests
     {
         // OpenAI documents "user" as an end-user identifier, which the OpenAI profile ignores.
         // https://platform.openai.com/docs/api-reference/chat/create
-        var miss = await Miss(Chat("same", user: "one"), Chat("same", user: "two", model: "other"), "application/json", ProviderProfile.OpenAI);
+        const string recorded = """{"user":"synthetic-recipient-first","model":"same"}""";
+        const string actual = """{"user":"synthetic-recipient-second","model":"other"}""";
+        var miss = await Miss(recorded, actual, "application/json", ProviderProfile.OpenAI);
         Assert.Contains("first body difference at $['model']", miss, StringComparison.Ordinal);
         Assert.DoesNotContain("$['user']", miss, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic-recipient-", miss, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DiagnosticSizeDoesNotScaleWithPropertyNameLength()
+    {
+        // RFC 8259 §4 allows string member names without a length bound. Displaying the full
+        // name would defeat the documented diagnostic bound, even for otherwise tiny values.
+        // https://www.rfc-editor.org/rfc/rfc8259.html#section-4
+        string name = new('x', 64 * 1024);
+        var miss = await Miss($$"""{"{{name}}":1}""", $$"""{"{{name}}":2}""", "application/json");
+        Assert.Contains("first body difference at", miss, StringComparison.Ordinal);
+        Assert.Contains("\n- 1\n+ 2", miss, StringComparison.Ordinal);
+        Assert.True(miss.Length < 4096, $"Diagnostic had {miss.Length} characters.");
+    }
+
+    [Fact]
+    public async Task AChangedEarlierDuplicateMemberStillGetsADifference()
+    {
+        // RFC 8259 §4 warns that duplicate member handling varies. Reprise's comparator
+        // distinguishes occurrences in order. Identical last values cannot erase the miss detail.
+        // https://www.rfc-editor.org/rfc/rfc8259.html#section-4
+        var miss = await Miss("""{"key":"first-a","key":"last"}""", """{"key":"first-b","key":"last"}""", "application/json");
+        Assert.Contains("first body difference at $['key']", miss, StringComparison.Ordinal);
+        Assert.Contains("\n- \"first-a\"\n+ \"first-b\"", miss, StringComparison.Ordinal);
     }
 
     [Fact]

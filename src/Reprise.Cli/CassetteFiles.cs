@@ -19,8 +19,12 @@ internal static class CassetteFiles
             IgnoreInaccessible = false,
             MatchCasing = MatchCasing.CaseInsensitive,
         };
-        return Directory.EnumerateFiles(root, "*.json", options)
-            .Where(path => !path.Equals(excluded, StringComparison.OrdinalIgnoreCase))
+        var files = Directory.EnumerateFiles(root, "*.json", options).ToArray();
+        // A path written with alternate casing can still identify the caller's file on a
+        // case-insensitive filesystem. Prefer the exact name when two entries can coexist.
+        var comparison = excluded is not null && !files.Contains(excluded, StringComparer.Ordinal) && File.Exists(excluded)
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return files.Where(path => !path.Equals(excluded, comparison))
             .Select(path => (Path: path, Relative: Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/')))
             .OrderBy(entry => entry.Relative, StringComparer.Ordinal);
     }
@@ -35,7 +39,7 @@ internal static class CassetteFiles
         {
             throw new InvalidDataException("Invalid run manifest.");
         }
-        var retained = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var retained = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in used.EnumerateArray())
         {
             if (entry.ValueKind != JsonValueKind.String || !IsRelative(entry.GetString()!))
@@ -46,13 +50,18 @@ internal static class CassetteFiles
         }
 
         var candidates = Enumerate(root, log).ToArray();
+        var exactNames = candidates.Select(entry => entry.Relative).ToHashSet(StringComparer.Ordinal);
+        var caseVariants = exactNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var aliases = retained.Where(relative => !exactNames.Contains(relative) && caseVariants.Contains(relative) &&
+                File.Exists(Path.Combine(root, relative)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var (path, _) in candidates)
         {
             CassetteStore.Read(path, allowMissing: false);
         }
         foreach (var (path, relative) in candidates)
         {
-            if (!retained.Contains(relative) && File.GetLastWriteTimeUtc(path) < timestamp.UtcDateTime)
+            if (!retained.Contains(relative) && !aliases.Contains(relative) && File.GetLastWriteTimeUtc(path) < timestamp.UtcDateTime)
             {
                 File.Delete(path);
                 output.WriteLine(relative);

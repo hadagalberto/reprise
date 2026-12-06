@@ -104,7 +104,7 @@ internal sealed class CassetteSession
             }
             miss = RequestDiff.Miss(actual, closest, closestDifference,
                 Mode == RepriseMode.Replay ? "Replay is offline." : "Auto recording is disabled on CI.",
-                closest is null || closestDifference.Body ? null : defaultMatcher.DescribeBodyDifference(closest, actual));
+                defaultMatcher);
         }
         onMiss?.Invoke(miss);
         throw miss;

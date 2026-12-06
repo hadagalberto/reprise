@@ -98,6 +98,36 @@ public sealed class TimingTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ReplayTiming.Scaled(factor));
 
     [Fact]
+    public void RecordedSpeedDoesNotRoundStoredIntegerTicks()
+    {
+        // A double cannot represent every integer above 2^53. A speed of one must use
+        // the original tick count, including just above that precision boundary.
+        const long ticks = (1L << 53) + 1;
+        Assert.Equal(ticks, ReplayTiming.Recorded.GetDelay(ticks).Ticks);
+    }
+
+    [Fact]
+    public async Task OneVirtualTimeAdvanceCanSatisfyAPauseBeyondTheTimerLimit()
+    {
+        // A .NET timer has a 4,294,967,294 ms maximum delay, shorter than 50 days.
+        // Advancing a monotonic clock by the full 50 days must release the second byte.
+        // https://learn.microsoft.com/dotnet/api/system.threading.tasks.task.delay
+        var clock = new FakeTimeProvider();
+        var pause = TimeSpan.FromDays(50);
+        using var stream = new TimedReplayStream("ab"u8.ToArray(), [new(1, 0), new(1, pause.Ticks)], ReplayTiming.Recorded, clock);
+        Assert.Equal('a', stream.ReadByte());
+        var token = TestContext.Current.CancellationToken;
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var buffer = new byte[1];
+        var pending = stream.ReadAsync(buffer, readTimeout.Token).AsTask();
+        Assert.False(pending.IsCompleted);
+        clock.Advance(pause);
+        Assert.Equal(1, await pending);
+        Assert.Equal((byte)'b', buffer[0]);
+    }
+
+    [Fact]
     public async Task SyncReadsWaitOnInjectedTimerAndRejectUseAfterDisposal()
     {
         // The next byte is released by the fake clock, and only after the first byte was consumed.
