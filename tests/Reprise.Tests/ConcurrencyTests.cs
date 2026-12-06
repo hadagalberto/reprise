@@ -71,4 +71,36 @@ public sealed class ConcurrencyTests
         Assert.Equal(expected.Order(StringComparer.Ordinal), values.Order(StringComparer.Ordinal));
         await Assert.ThrowsAsync<CassetteMissException>(() => HandlerTests.GetAsync(replay));
     }
+
+    [Fact]
+    public async Task CancelledMatchLeavesTheExchangeAvailable()
+    {
+        using var cassette = new TestCassette();
+        using (var writer = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+            Task.FromResult(HandlerTests.Reply("available"))))
+        {
+            Assert.Equal("available", await HandlerTests.GetAsync(writer));
+        }
+        using var firstCall = new CancellationTokenSource();
+        using var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions
+        {
+            Mode = RepriseMode.Replay,
+            RequestMatcher = new CancelOnMatch(firstCall),
+        }));
+        var endpoint = new Uri("https://api.example.test/v1");
+
+        // Cancellation is requested inside the matcher, before the session can consume the result.
+        // A second request with a fresh token still owns the first eligible exchange.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => replay.GetStringAsync(endpoint, firstCall.Token));
+        Assert.Equal("available", await replay.GetStringAsync(endpoint, TestContext.Current.CancellationToken));
+    }
+
+    private sealed class CancelOnMatch(CancellationTokenSource firstCall) : IRequestMatcher
+    {
+        public bool IsMatch(RequestSnapshot recorded, RequestSnapshot actual)
+        {
+            firstCall.Cancel();
+            return recorded.Url == actual.Url;
+        }
+    }
 }

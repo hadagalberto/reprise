@@ -17,7 +17,7 @@ internal static class CassetteAudit
                 var after = JsonSerializer.SerializeToElement(protection.Exchange(exchange), CassetteJsonContext.Default.CassetteExchange);
                 if (!JsonElement.DeepEquals(before, after))
                 {
-                    error.WriteLine($"Review redaction in {relative}");
+                    error.WriteLine($"Review redaction in {DiagnosticText.Escape(relative)}");
                     found = true;
                     break;
                 }

@@ -411,6 +411,64 @@ public sealed class RedactionTests
             .GetProperty("body").GetProperty("sse")[0].GetProperty("data").GetString());
     }
 
+    [Fact]
+    public async Task EncodedSseIdsAreRedactedInWireAndInheritedMetadata()
+    {
+        // RFC 4648 §4 defines the standalone encoding. WHATWG §9.2.6 remembers an
+        // accepted ID for subsequent events that omit the field.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-4
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        const string marker = "synthetic-private-id";
+        string encoded = Convert.ToBase64String(Utf8(marker));
+        string wire = $"id: {encoded}\ndata: one\n\ndata: two\n\n";
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        var rules = new RedactionOptions { BodyRegexPatterns = [marker] };
+        using var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions { Mode = RepriseMode.Record, Redaction = rules })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) => Task.FromResult(HandlerTests.Reply(wire, "text/event-stream"))),
+        });
+        Assert.Equal(wire, await record.GetStringAsync(new Uri(Address), token));
+        string disk = await File.ReadAllTextAsync(cassette.Pathname, token);
+        Assert.DoesNotContain(encoded, disk, StringComparison.Ordinal);
+        var frames = JsonElement.Parse(disk).GetProperty("exchanges")[0].GetProperty("response").GetProperty("body").GetProperty("sse");
+        string safeId = Convert.ToBase64String(Utf8(Mask));
+        Assert.All(frames.EnumerateArray(), frame => Assert.Equal(safeId, frame.GetProperty("id").GetString()));
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        Assert.Equal($"id: {safeId}\ndata: one\n\ndata: two\n\n", await replay.GetStringAsync(new Uri(Address), token));
+    }
+
+    [Property(MaxTest = 48, Replay = "43,101")]
+    public bool SseTextFieldsRedactBase64Variants(byte choice, bool urlSafe, bool padded)
+    {
+        // RFC 4648 §§4–5 define the two alphabets. Convert supplies the encoding oracle.
+        // The initial "???" forces a '/' in the standard encoding for every case.
+        // WHATWG SSE strips one optional space after the field colon.
+        // https://www.rfc-editor.org/rfc/rfc4648.html#section-5
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        // The replacement differs by 12 UTF-8 bytes, so the same padding applies.
+        const string secret = "synthetic-private-keys";
+        string suffix = new('x', choice % 5);
+        string ending = new[] { "\n", "\r", "\r\n" }[choice % 3];
+        string prefix = choice % 2 == 0 ? "id: " : "event:";
+        string input = Encode("???" + secret + suffix);
+        string expected = Encode("???" + Mask + suffix);
+        var redactor = new Redactor(new RedactionOptions { BodyRegexPatterns = [secret] });
+        byte[] wire = Utf8(prefix + input + ending + "data: plain" + ending + ending);
+        byte[] actual = redactor.Body(wire, new("text/event-stream"), encoded: false);
+        return Utf8(prefix + expected + ending + "data: plain" + ending + ending).AsSpan().SequenceEqual(actual);
+
+        string Encode(string value)
+        {
+            string result = Convert.ToBase64String(Utf8(value));
+            if (urlSafe)
+            {
+                result = result.Replace('+', '-').Replace('/', '_');
+            }
+            return padded ? result : result.TrimEnd('=');
+        }
+    }
+
     private static byte[] Utf8(string value) => Encoding.UTF8.GetBytes(value);
 
     private static ByteArrayContent Content(byte[] bytes, string media)

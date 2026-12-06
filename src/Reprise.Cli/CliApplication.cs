@@ -14,7 +14,7 @@ internal static class CliApplication
         {
             foreach (var (_, relative) in CassetteFiles.Enumerate(path))
             {
-                output.WriteLine(relative);
+                output.WriteLine(DiagnosticText.Escape(relative));
             }
             return 0;
         });
@@ -22,9 +22,9 @@ internal static class CliApplication
         {
             foreach (var exchange in CassetteStore.Read(path, allowMissing: false))
             {
-                output.WriteLine($"{exchange.Request.Method} {exchange.Request.Url}");
+                output.WriteLine($"{exchange.Request.Method} {DiagnosticText.Escape(exchange.Request.Url)}");
                 output.WriteLine(FormattableString.Invariant($"HTTP {exchange.Response.StatusCode}"));
-                output.WriteLine(CassetteView.Render(exchange.Response));
+                output.WriteLine(DiagnosticText.Escape(CassetteView.Render(exchange.Response), multiline: true));
             }
             return 0;
         });
@@ -84,7 +84,7 @@ internal static class CliApplication
         {
             foreach (var problem in parsed.Errors)
             {
-                error.WriteLine(problem.Message);
+                error.WriteLine(DiagnosticText.Escape(problem.Message));
             }
             return 2;
         }

@@ -13,6 +13,8 @@
 
 Directory commands expect a dedicated cassette directory. Keep other JSON files elsewhere. `stats` and `prune` exclude their explicitly supplied price table and manifest, respectively.
 
+Output escapes terminal control characters and Unicode direction controls in stored data. Tables keep each displayed field on one line. Response bodies displayed by `show` preserve tabs and line breaks, and whole-body base64 recordings display as base64.
+
 ## Price table
 
 Use model IDs as keys. Both rates are amounts per million tokens in the same currency.

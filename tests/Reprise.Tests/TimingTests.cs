@@ -107,6 +107,41 @@ public sealed class TimingTests
     }
 
     [Fact]
+    public async Task TimedReplaySuppliesOneContentLength()
+    {
+        // RFC 9110 §8.6 defines Content-Length as one decimal byte count.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        byte[] wire = "data: one\n\n"u8.ToArray();
+        using (var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions
+        {
+            Mode = RepriseMode.Record,
+            RecordTiming = true,
+        })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) =>
+            {
+                var content = new ByteArrayContent(wire);
+                content.Headers.ContentType = new("text/event-stream");
+                content.Headers.ContentLength = 11;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            }),
+        }))
+        {
+            Assert.Equal(wire, await record.GetByteArrayAsync(Endpoint, token));
+        }
+        using var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions
+        {
+            Mode = RepriseMode.Replay,
+            ReplayTiming = ReplayTiming.Recorded,
+        }));
+        using var response = await replay.GetAsync(Endpoint, HttpCompletionOption.ResponseHeadersRead, token);
+        Assert.Equal(["11"], response.Content.Headers.NonValidated["Content-Length"]);
+        Assert.Equal(wire, await response.Content.ReadAsByteArrayAsync(token));
+    }
+
+    [Fact]
     public async Task OneVirtualTimeAdvanceCanSatisfyAPauseBeyondTheTimerLimit()
     {
         // A .NET timer has a 4,294,967,294 ms maximum delay, shorter than 50 days.

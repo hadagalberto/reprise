@@ -415,7 +415,7 @@ internal sealed class Redactor(RedactionOptions options)
         {
             if (dataValue is null)
             {
-                output.Append(ReplaceMatches(line)).Append(ending);
+                output.Append(RewriteSseField(line)).Append(ending);
             }
             else if (safe == data)
             {
@@ -430,6 +430,20 @@ internal sealed class Redactor(RedactionOptions options)
                 }
             }
         }
+    }
+
+    private string RewriteSseField(string line)
+    {
+        if (line.StartsWith("id:", StringComparison.Ordinal) || line.StartsWith("event:", StringComparison.Ordinal))
+        {
+            int start = line.IndexOf(':', StringComparison.Ordinal) + 1;
+            if (start < line.Length && line[start] == ' ')
+            {
+                start++;
+            }
+            line = line[..start] + RewriteText(line[start..], decodeBase64: true);
+        }
+        return ReplaceMatches(line);
     }
 
     private string ReplaceMatches(string text)

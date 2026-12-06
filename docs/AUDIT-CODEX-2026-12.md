@@ -58,3 +58,38 @@ The Windows Release build and format check passed with no warnings. All 257 test
 - CONNECT tunnels, upgraded protocol traffic and WebSocket or Realtime sessions are outside the HTTP cassette format. Recorded timing is limited by the timer resolution, and HTTP trailers may be missing when `[DONE]` is consumed before EOF.
 - CLI pruning needs an idle directory and a complete caller-supplied manifest. Cost estimates depend on recognized usage, model IDs and supplied prices. Typed replay depends on the portable Microsoft.Extensions.AI JSON contract. [CLI](cli.md), [Typed integration](extensions-ai.md#known-limitations)
 - Linux and macOS validation, including the case-sensitive filesystem branches and Linux Native AOT smoke, runs on the remote CI matrix. The hosted results were pending at the end of local verification.
+
+## Correctness and security pass
+
+The review covered HTTP and typed AI recording and replay, the v1 reader and writer, stream codecs and content decoding, redaction and matching, CLI file and output handling, framework fixtures, test subprocesses and CI. NuGet reported no known vulnerabilities in the direct or transitive dependencies across all 11 solution projects.
+
+| ID | Severity | Location | Description | Fix | Test |
+| --- | --- | --- | --- | --- | --- |
+| CS-01 | Medium | `CassetteSession.SelectReplay` | Cancellation during a custom matcher could consume the exchange and leave a retry with a miss. | Check cancellation after the matcher returns and before changing the replay cursor. | `ConcurrencyTests.CancelledMatchLeavesTheExchangeAvailable` |
+| CS-02 | Medium | `RepriseHandler.RecordResponse`, `RecordingContent` | Cancellation after transport completion could still save a header-only response or a body when the transport returned EOF. Disposal from a cancellation callback could also commit a terminal SSE frame before the active read finished. | Check cancellation before handoff and capture, and pass the token to the atomic commit. Dispose a response after a failed handoff and require idle reads for the terminal SSE fallback. | `CompletionTests.CancellationBeforeHeadersReturnDisposesResponseWithoutRecording`, `AReadCancelledBeforeEofDoesNotCommitEvenAfterATerminalFrame`, `SynchronousBufferingCannotCommitWhenCancelledAtEof` |
+| CS-03 | Low | `CassetteResponse.Replay` | Timed replay appended the recorded Content-Length to the computed length. | Use the computed length once for timed replay. | `TimingTests.TimedReplaySuppliesOneContentLength` |
+| CS-04 | Medium | `CassetteStore.Read`, `CassetteFiles.ReadJson` | Invalid UTF-8 in provider JSON and lone Unicode surrogate escapes in price tables or manifests could escape the documented malformed-file error path. | Validate JSON strings at the read boundary and translate deferred decode failures to invalid-data errors. | `CassetteSerializationTests.CassetteReaderRejectsInvalidUtf8InProviderJson`, `CliTests.InvalidUnicodeInAuxiliaryJsonIsAProcessingError` |
+| CS-05 | Medium | `CassetteHttp.CaptureHeaders`, `CassetteStore.ValidHeaders` | Stored or synthetic transport headers could pass CR, LF and NUL through to consumers of a replayed response. | Replace them with SP on the captured copy and reject those characters in manually edited header values. | `CassetteSerializationTests.CassetteReaderRejectsProhibitedOctetsInHeaderValues`, `CompletionTests.RecordedHeadersReplaceProhibitedOctetsBeforeReplay` |
+| CS-06 | Medium | Replay miss diagnostics and CLI output | Untrusted text could supply terminal control sequences. Model IDs could insert rows or columns into the statistics report. | Escape terminal and Unicode direction controls in display data. Keep report delimiters in the report itself and preserve useful whitespace in displayed bodies. | `MissDiffTests.EscapesTerminalControlsInMissDiagnostics`, `CliTests.ShowEscapesTerminalControlsInStreamDataAndPreservesTextLayout`, `StatsKeepsModelNamesInOneColumn` |
+| CS-07 | Medium | `Redactor.RewriteSseFrame` | Standalone encoded secrets in SSE IDs could remain in the wire and be repeated in inherited IDs, even when a body regex matched the decoded text. | Apply value redaction to SSE IDs and event names before building frame metadata. | `RedactionTests.EncodedSseIdsAreRedactedInWireAndInheritedMetadata`, `SseTextFieldsRedactBase64Variants` |
+| CS-08 | Medium | `CassetteBody.Capture` | One long SSE ID could be written again for every short frame. The regression fixture grew from about 33 KB of wire data to more than 1 MB on disk. | Limit the aggregate size of stored ID text and use v1 base64 when it exceeds the budget. Replay returns the same wire bytes. | `StreamingTests.PersistentIdsCannotAmplifyCassetteSizePerEvent` |
+
+The regression cases reproduced the failures before the corresponding fixes. The fixed-seed Base64 property uses the .NET Base64 encoder and the RFC 4648 alphabet rules for 48 bounded cases. The crash probe sets the child process to run without a console window on Windows. [HTTP Semantics](https://www.rfc-editor.org/rfc/rfc9110.html), [JSON](https://www.rfc-editor.org/rfc/rfc8259.html), [Base64](https://www.rfc-editor.org/rfc/rfc4648.html), [WHATWG SSE](https://html.spec.whatwg.org/multipage/server-sent-events.html), [ECMA-48](https://ecma-international.org/publications-and-standards/standards/ecma-48/)
+
+### Suspected issues
+
+| Area | Evidence still needed |
+| --- | --- |
+| Recursive JSONPath selectors | The cost of combinations of recursive selectors and filters on large documents depends on the configured rule. The review found no verified resource bound for JsonPath.Net evaluation. |
+| Filesystem aliases and concurrent changes | Case aliases on filesystems with mixed directory settings and symlink changes between enumeration and deletion require separate platform tests. |
+| Malformed compression members | Tests cover truncation, invalid inputs, concatenated gzip members and expansion limits. Exhaustive end-of-stream and trailing-byte validation for malformed gzip and zlib members depends on the platform decoder. |
+
+### Known limitations
+
+- Request and response capture, typed streams and cassette loading buffer data. The compression and SSE ID budgets bound those specific sources of growth. Large identity-coded payloads, many frames, large cassette files and concurrent sessions can still exhaust process resources.
+- Redaction depends on the configured rules and supported formats. Live traffic, older files, opaque formats, nested encodings and secrets split across events can retain their original values. Record and live Auto use the transport supplied by the test or the default HTTP client, including its normal network and redirect behavior. [Redaction limitations](redaction.md#known-limitations)
+- CLI escaping covers display controls in output. It provides no confidentiality for saved content shown by the CLI. Pruning relies on the supplied manifest and an idle directory. Atomic replacement depends on the filesystem and a single recording writer. Power-loss durability remains unverified. [CLI behavior](cli.md), [Cassette limitations](cassettes.md#known-limitations)
+
+### Local verification
+
+The Windows Release build and format check passed with warnings treated as errors. All 279 tests passed across the three hosts (262 xUnit, 8 NUnit and 9 MSTest). Core line coverage was 92.58%, and all six shipped projects cleared 90%. The Windows x64 Native AOT smoke test passed using the existing command-line C++ build tools. The local pack command produced six packages. Linux and macOS results are pending the hosted CI matrix.

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
@@ -52,7 +53,7 @@ internal sealed record CassetteResponse(
             Content = content,
         };
         CassetteHttp.ApplyHeaders(Headers, response.Headers);
-        CassetteHttp.ApplyHeaders(ContentHeaders, content.Headers, recalculateLength: Body.Kind == "json");
+        CassetteHttp.ApplyHeaders(ContentHeaders, content.Headers, recalculateLength: content is StreamContent || Body.Kind == "json");
         CassetteHttp.ApplyHeaders(Trailers, response.TrailingHeaders);
         return response;
     }
@@ -60,9 +61,17 @@ internal sealed record CassetteResponse(
 
 internal static class CassetteHttp
 {
+    private static readonly SearchValues<char> ProhibitedFieldCharacters = SearchValues.Create("\r\n\0");
+
     public static Dictionary<string, string[]> CaptureHeaders(HttpHeaders? headers) =>
         headers?.NonValidated.OrderBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(header => header.Key, header => header.Value.ToArray(), StringComparer.OrdinalIgnoreCase) ?? [];
+            .ToDictionary(header => header.Key, header => header.Value.Select(NormalizeFieldValue).ToArray(),
+                StringComparer.OrdinalIgnoreCase) ?? [];
+
+    public static bool IsValidFieldValue(string value) => !value.AsSpan().ContainsAny(ProhibitedFieldCharacters);
+
+    private static string NormalizeFieldValue(string value) => IsValidFieldValue(value) ? value :
+        value.Replace('\r', ' ').Replace('\n', ' ').Replace('\0', ' ');
 
     public static void ApplyHeaders(Dictionary<string, string[]> headers, HttpHeaders destination, bool recalculateLength = false)
     {
@@ -139,7 +148,12 @@ internal sealed record CassetteBody(
             }
             if (parseStreams && string.Equals(mediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
             {
-                return new CassetteBody("sse", Sse: SseCodec.Parse(bytes));
+                var frames = SseCodec.Parse(bytes);
+                // A single wire ID can be inherited by every subsequent frame. Keep the
+                // wire opaque if the redundant IDs would grow the cassette disproportionately.
+                return frames.Sum(frame => (long)(frame.Id?.Length ?? 0)) <= 4L * bytes.Length + 64 * 1024
+                    ? new CassetteBody("sse", Sse: frames)
+                    : new CassetteBody("base64", Base64: bytes);
             }
             if (parseStreams && CassetteHttp.IsNdjson(mediaType))
             {

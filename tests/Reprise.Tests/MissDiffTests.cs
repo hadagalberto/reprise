@@ -95,6 +95,23 @@ public sealed class MissDiffTests
         Assert.Contains("B replayed ending", miss, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("text/plain")]
+    [InlineData("application/json")]
+    public async Task EscapesTerminalControlsInMissDiagnostics(string mediaType)
+    {
+        // ECMA-48 §5.4 defines both ESC-[ and C1 CSI as terminal command introducers.
+        // https://ecma-international.org/publications-and-standards/standards/ecma-48/
+        bool json = mediaType == "application/json";
+        string recorded = json ? """{"\u001b[2J\u009b2J":1}""" : "hello\u001b[2J\u009b2J";
+        string actual = json ? """{"\u001b[2J\u009b2J":2}""" : "world";
+        string miss = await Miss(recorded, actual, mediaType);
+        Assert.DoesNotContain('\u001b', miss);
+        Assert.DoesNotContain('\u009b', miss);
+        Assert.Contains(@"\u001", miss, StringComparison.Ordinal);
+        Assert.Contains("2J", miss, StringComparison.Ordinal);
+    }
+
     private static async Task<string> Miss(string recorded, string actual, string media, ProviderProfile profile = ProviderProfile.None)
     {
         using var cassette = new TestCassette();

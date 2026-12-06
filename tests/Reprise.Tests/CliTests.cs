@@ -260,6 +260,59 @@ public sealed class CliTests
         Assert.Equal(2, Run("@" + cassette.Pathname).Code);
     }
 
+    [Theory]
+    [InlineData("stats")]
+    [InlineData("prune")]
+    public void InvalidUnicodeInAuxiliaryJsonIsAProcessingError(string command)
+    {
+        // RFC 8259 §8.2: a standalone high surrogate has no Unicode scalar value.
+        // https://www.rfc-editor.org/rfc/rfc8259.html#section-8.2
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette);
+        string auxiliary = Path.Combine(directory, "auxiliary.json");
+        File.WriteAllText(auxiliary, command == "stats"
+            ? """{"\ud800":{"inputPerMillion":1,"outputPerMillion":1}}"""
+            : """{"startedAtUtc":"2021-01-01T00:00:00Z","used":["\ud800.json"]}""");
+        var result = Run(command, directory, command == "stats" ? "--prices" : "--unused-since", auxiliary);
+        Assert.Equal(1, result.Code);
+        Assert.Empty(result.Output);
+        Assert.Equal(StreamCassette, File.ReadAllText(cassette.Pathname));
+    }
+
+    [Fact]
+    public void ShowEscapesTerminalControlsInStreamDataAndPreservesTextLayout()
+    {
+        // C0 ESC and C1 CSI introduce terminal control sequences (ECMA-48 §5.4).
+        // Unicode UAX #9 §2 defines the directional override. Visible text, tabs and
+        // line breaks remain useful in displayed content.
+        // https://ecma-international.org/publications-and-standards/standards/ecma-48/
+        // https://www.unicode.org/reports/tr9/#Directional_Formatting_Characters
+        using var cassette = new TestCassette();
+        Write(cassette, StreamCassette.Replace("hello", @"hello\\u001b[2J\\u009b2J\\u202E\\r\\t\\r\\n", StringComparison.Ordinal));
+        var result = Run("show", cassette.Pathname);
+        Assert.Equal(0, result.Code);
+        Assert.Contains("hello\\u001B[2J\\u009B2J\\u202E\\r\t\n world", result.Output, StringComparison.Ordinal);
+        Assert.DoesNotContain('\u001b', result.Output);
+        Assert.DoesNotContain('\u009b', result.Output);
+        Assert.DoesNotContain('\u202e', result.Output);
+        Assert.DoesNotContain('\r', result.Output);
+    }
+
+    [Fact]
+    public void StatsKeepsModelNamesInOneColumn()
+    {
+        // TSV structure requires one record per line and one value per field. A
+        // provider-controlled model ID cannot supply the separators of the report.
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette.Replace(
+            """\"model\":\"example""", """\"model\":\"example\\tname\\nline""", StringComparison.Ordinal));
+        string prices = Path.Combine(directory, "prices.json");
+        File.WriteAllText(prices, "{}");
+        var result = Run("stats", directory, "--prices", prices);
+        Assert.Equal(0, result.Code);
+        Assert.Contains("example\\tname\\nline\t1000\t2000\t3000\tunpriced", result.Output, StringComparison.Ordinal);
+    }
+
     private static string Write(TestCassette cassette, string data)
     {
         string directory = Path.GetDirectoryName(cassette.Pathname)!;

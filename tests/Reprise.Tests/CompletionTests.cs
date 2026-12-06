@@ -162,6 +162,135 @@ public sealed class CompletionTests
         Assert.False(File.Exists(cassette.Pathname));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancellationBeforeHeadersReturnDisposesResponseWithoutRecording(bool synchronous)
+    {
+        // The transport supplies a bodyless response after cancellation, before the recorder
+        // has committed it. That response belongs to the handler until the caller receives it.
+        using var cassette = new TestCassette();
+        using var cancellation = new CancellationTokenSource();
+        using var body = new MemoryStream();
+        using var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+        {
+            cancellation.Cancel();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent) { Content = new StreamContent(body) });
+        });
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.example.test/v1");
+        if (synchronous)
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => record.Send(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token));
+        }
+        else
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                record.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellation.Token));
+        }
+        Assert.False(body.CanRead);
+        Assert.False(File.Exists(cassette.Pathname));
+    }
+
+    [Fact]
+    public async Task AReadCancelledBeforeEofDoesNotCommitEvenAfterATerminalFrame()
+    {
+        // The fake transport ignores cancellation and returns EOF after cancelling the read.
+        // The request must fail and disposal must leave the incomplete attempt uncommitted.
+        using var cassette = new TestCassette();
+        using var cancellation = new CancellationTokenSource();
+        byte[] wire = "data: [DONE]\n\n"u8.ToArray();
+        using var record = new HttpClient(new RepriseHandler(cassette.Pathname,
+            new RepriseOptions { Mode = RepriseMode.Record, Profile = ProviderProfile.OpenAI })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) =>
+            {
+                var body = new StreamContent(new CancelAtEofStream(wire, cancellation));
+                body.Headers.ContentType = new("text/event-stream");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = body });
+            }),
+        });
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.example.test/v1/chat/completions");
+        using (var response = await record.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, TestContext.Current.CancellationToken))
+        {
+            var stream = await response.Content.ReadAsStreamAsync(TestContext.Current.CancellationToken);
+            byte[] actual = new byte[wire.Length];
+            await stream.ReadExactlyAsync(actual, cancellation.Token);
+            Assert.Equal(wire, actual);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stream.ReadAsync(new byte[1], cancellation.Token).AsTask());
+        }
+        Assert.False(File.Exists(cassette.Pathname));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SynchronousBufferingCannotCommitWhenCancelledAtEof(bool terminalFrame)
+    {
+        // A synchronous HttpClient.Send with ResponseContentRead passes its token to
+        // serialization. The stream cancels that token before returning EOF.
+        using var cassette = new TestCassette();
+        using var cancellation = new CancellationTokenSource();
+        byte[] wire = terminalFrame ? "data: [DONE]\n\n"u8.ToArray() : "data: reply\n\n"u8.ToArray();
+        using var stream = new CancelAtEofStream(wire, cancellation);
+        using var record = new HttpClient(new RepriseHandler(cassette.Pathname,
+            new RepriseOptions { Mode = RepriseMode.Record, Profile = ProviderProfile.OpenAI })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) =>
+            {
+                var content = new StreamContent(stream);
+                content.Headers.ContentType = new("text/event-stream");
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            }),
+        });
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.example.test/v1/chat/completions");
+        Assert.ThrowsAny<OperationCanceledException>(() => record.Send(request, cancellation.Token));
+        Assert.True(cancellation.IsCancellationRequested);
+        Assert.False(File.Exists(cassette.Pathname));
+    }
+
+    [Fact]
+    public async Task RecordedHeadersReplaceProhibitedOctetsBeforeReplay()
+    {
+        // RFC 9110 §5.5 allows replacing each prohibited character with one SP.
+        // Keep the live transport headers unchanged while sanitizing the cassette.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5
+        const string raw = "one\rtwo\nthree\0four";
+        using var cassette = new TestCassette();
+        var endpoint = new Uri("https://api.example.test/v1");
+        var token = TestContext.Current.CancellationToken;
+        using (var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+        {
+            var response = HandlerTests.Reply("body");
+            Assert.True(response.TrailingHeaders.TryAddWithoutValidation("X-Finish", raw));
+            return Task.FromResult(response);
+        }))
+        using (var response = await record.GetAsync(endpoint, token))
+        {
+            Assert.Equal([raw], response.TrailingHeaders.NonValidated["X-Finish"]);
+        }
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        using var replayed = await replay.GetAsync(endpoint, token);
+        Assert.Equal(["one two three four"], replayed.TrailingHeaders.NonValidated["X-Finish"]);
+    }
+
+    private sealed class CancelAtEofStream(byte[] bytes, CancellationTokenSource cancellation) : MemoryStream(bytes)
+    {
+        public override int Read(Span<byte> buffer) => CancelAtEof() ? 0 : base.Read(buffer);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            CancelAtEof() ? ValueTask.FromResult(0) : base.ReadAsync(buffer, cancellationToken);
+
+        private bool CancelAtEof()
+        {
+            if (Position != Length)
+            {
+                return false;
+            }
+            cancellation.Cancel();
+            return true;
+        }
+    }
+
     private sealed class UnframedStream(byte[] bytes) : MemoryStream(bytes)
     {
         public override bool CanSeek => false;

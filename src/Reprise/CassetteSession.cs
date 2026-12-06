@@ -75,7 +75,9 @@ internal sealed class CassetteSession
                 }
 
                 var recorded = recordedRequests[i];
-                if (matcher.IsMatch(recorded, actual))
+                bool isMatch = matcher.IsMatch(recorded, actual);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (isMatch)
                 {
                     var response = existing[i].Response;
                     consumed[i] = true;
@@ -97,6 +99,7 @@ internal sealed class CassetteSession
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (Mode != RepriseMode.Replay && !failOnCi)
             {
                 position = anyOrder ? existing.Length : nextReplay;
@@ -106,6 +109,7 @@ internal sealed class CassetteSession
                 Mode == RepriseMode.Replay ? "Replay is offline." : "Auto recording is disabled on CI.",
                 defaultMatcher);
         }
+        cancellationToken.ThrowIfCancellationRequested();
         onMiss?.Invoke(miss);
         throw miss;
     }

@@ -166,6 +166,42 @@ public sealed class CassetteSerializationTests
         Assert.Throws<InvalidDataException>(() => CassetteStore.Read(file.Pathname));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void CassetteReaderRejectsInvalidUtf8InProviderJson(bool propertyName)
+    {
+        // RFC 8259 §8.1 requires UTF-8. FF cannot occur in UTF-8, including inside
+        // a JSON string accepted lazily by System.Text.Json.
+        // https://www.rfc-editor.org/rfc/rfc8259.html#section-8.1
+        using var file = new TestCassette();
+        const string body = """{ "kind": "json", "json": null }""";
+        string json = CassetteJson.Replace(body, propertyName
+            ? """{ "kind": "json", "json": {"~":1} }"""
+            : """{ "kind": "json", "json": "~" }""", StringComparison.Ordinal);
+        WriteFixture(file, json);
+        byte[] bytes = File.ReadAllBytes(file.Pathname);
+        bytes[Array.IndexOf(bytes, (byte)'~')] = 0xff;
+        File.WriteAllBytes(file.Pathname, bytes);
+
+        Assert.Throws<InvalidDataException>(() => CassetteStore.Read(file.Pathname));
+    }
+
+    [Theory]
+    [InlineData(@"\r")]
+    [InlineData(@"\n")]
+    [InlineData(@"\u0000")]
+    public void CassetteReaderRejectsProhibitedOctetsInHeaderValues(string jsonEscape)
+    {
+        // RFC 9110 §5.5 requires recipients to reject CR, LF and NUL in field values
+        // or replace them with SP before processing or forwarding.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5
+        using var file = new TestCassette();
+        WriteFixture(file, CassetteJson.Replace("\"X-Finish\": [\"complete\"]",
+            "\"X-Finish\": [\"complete" + jsonEscape + " extra\"]", StringComparison.Ordinal));
+        Assert.Throws<InvalidDataException>(() => CassetteStore.Read(file.Pathname));
+    }
+
     private static void WriteFixture(TestCassette file, string json)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file.Pathname)!);

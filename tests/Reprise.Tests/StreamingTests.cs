@@ -52,6 +52,26 @@ public sealed class StreamingTests
         Assert.Equal("18446744073709551616", frame.Retry);
     }
 
+    [Fact]
+    public async Task PersistentIdsCannotAmplifyCassetteSizePerEvent()
+    {
+        // WHATWG SSE §9.2.6 keeps the last event ID across events. It appears just once
+        // on the wire below. Duplicating 32 KiB on each of 32 events exceeds 1 MiB.
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        using var cassette = new TestCassette();
+        string wire = "id: " + new string('x', 32 * 1024) + "\n" + string.Concat(Enumerable.Repeat("data: x\n\n", 32));
+        using (var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+            Task.FromResult(HandlerTests.Reply(wire, "text/event-stream"))))
+        {
+            Assert.Equal(wire, await HandlerTests.GetAsync(record));
+        }
+        // The stored body can keep the original wire in v1 base64, which uses four
+        // characters per three octets. Allow ample space for the cassette metadata.
+        Assert.True(new FileInfo(cassette.Pathname).Length < 2 * wire.Length);
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        Assert.Equal(wire, await HandlerTests.GetAsync(replay));
+    }
+
     [Property(MaxTest = 250, Replay = "103,307")]
     public bool ValidSseRoundTrips(byte[] choices, bool includeBom)
     {

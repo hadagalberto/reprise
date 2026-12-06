@@ -23,6 +23,8 @@ The body kind identifies its representation. JSON is stored as a parsed value an
 
 Recorded responses pass data to the live caller as it reads. Read to EOF to save a response, including when using `ResponseHeadersRead`. HEAD, 1xx, 204, 205, 304 and successful CONNECT responses are saved at headers. CONNECT and protocol switching record the HTTP handshake only. For OpenAI Chat Completions, the OpenAI, Azure OpenAI and OpenAI-compatible profiles can also save on disposal when the last captured frame is the complete `[DONE]` event and no read has failed. This supports SDKs that finish at that event. HTTP trailers available only after EOF may be absent in such a recording. Other interrupted or abandoned responses are discarded. [OpenAI Chat Completions](https://platform.openai.com/docs/api-reference/chat/create), [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)
 
+Recording replaces CR, LF and NUL in captured header values with spaces. The v1 reader rejects stored header values containing those characters. SSE uses base64 for the entire body if inherited event IDs would make its parsed metadata exceed the size budget. Replay still returns the saved wire bytes. [RFC 9110 field values](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5)
+
 Completed recordings at the same insertion point are ordered by request start. Each save writes and flushes a temporary file beside the destination, then replaces the destination in one rename. Tests terminate a writer during a partial write and verify that the previous cassette is intact or the destination is absent. Multiple writers to the same path are unsupported. Windows can refuse to replace a cassette while an external reader holds it open.
 
 ## Stream timing

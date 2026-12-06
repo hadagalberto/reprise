@@ -47,7 +47,7 @@ internal static class UsageReport
         output.WriteLine("Cassette\tInput\tOutput\tTotal\tExchanges reporting usage");
         foreach (var (path, counts, reporting, recorded) in cassettes)
         {
-            output.WriteLine(FormattableString.Invariant($"{path}\t{counts.Input}\t{counts.Output}\t{counts.Total}\t{reporting}/{recorded}"));
+            output.WriteLine(FormattableString.Invariant($"{DiagnosticText.Escape(path)}\t{counts.Input}\t{counts.Output}\t{counts.Total}\t{reporting}/{recorded}"));
         }
 
         output.WriteLine("Model\tInput\tOutput\tTotal\tEstimated cost");
@@ -66,7 +66,7 @@ internal static class UsageReport
             {
                 partial = true;
             }
-            output.WriteLine(FormattableString.Invariant($"{model}\t{counts.Input}\t{counts.Output}\t{counts.Total}\t{estimate}"));
+            output.WriteLine(FormattableString.Invariant($"{DiagnosticText.Escape(model)}\t{counts.Input}\t{counts.Output}\t{counts.Total}\t{estimate}"));
         }
         output.WriteLine(FormattableString.Invariant($"Total\t{totals.Input}\t{totals.Output}\t{totals.Total}"));
         output.WriteLine(FormattableString.Invariant($"Usage reported by {withUsage} of {exchanges} exchanges. Usage with no model: {unknownModel}."));

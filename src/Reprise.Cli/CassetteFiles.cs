@@ -64,16 +64,25 @@ internal static class CassetteFiles
             if (!retained.Contains(relative) && !aliases.Contains(relative) && File.GetLastWriteTimeUtc(path) < timestamp.UtcDateTime)
             {
                 File.Delete(path);
-                output.WriteLine(relative);
+                output.WriteLine(DiagnosticText.Escape(relative));
             }
         }
     }
 
     public static JsonElement ReadJson(string path)
     {
-        using var stream = File.OpenRead(path);
-        using var document = JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        return document.RootElement.Clone();
+        try
+        {
+            using var stream = File.OpenRead(path);
+            using var document = JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            var root = document.RootElement;
+            CassetteBody.ValidateJsonStrings(root, root.GetRawText());
+            return root.Clone();
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new InvalidDataException("The JSON file contains invalid Unicode.", error);
+        }
     }
 
     private static bool IsRelative(string path) =>

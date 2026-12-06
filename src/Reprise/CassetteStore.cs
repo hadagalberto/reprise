@@ -34,8 +34,9 @@ internal static class CassetteStore
         {
             return [];
         }
-        catch (JsonException error)
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
+            // System.Text.Json can defer Unicode decoding until validation reads a string.
             throw new InvalidDataException($"Invalid Reprise cassette '{path}'.", error);
         }
     }
@@ -100,7 +101,7 @@ internal static class CassetteStore
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return headers is not null && headers.All(header => ValidHttpToken(header.Key) && names.Add(header.Key) &&
-            header.Value is not null && header.Value.All(value => value is not null));
+            header.Value is not null && header.Value.All(value => value is not null && CassetteHttp.IsValidFieldValue(value)));
     }
 
     private static bool ValidBody(CassetteBody? body, Dictionary<string, string[]> headers)

@@ -291,8 +291,7 @@ internal static class RequestDiff
     private static string Preview(string value)
     {
         string text = value.Length > PreviewLimit ? value[..PreviewLimit] + "…" : value;
-        return text.Replace("\r", "\\r", StringComparison.Ordinal)
-            .Replace("\n", "\\n", StringComparison.Ordinal);
+        return DiagnosticText.Escape(text);
     }
 }
 
@@ -404,7 +403,7 @@ internal static class BodyDifference
                 '\n' => builder.Append("\\n"),
                 '\r' => builder.Append("\\r"),
                 '\t' => builder.Append("\\t"),
-                < ' ' => builder.Append(CultureInfo.InvariantCulture, $"\\u{(int)character:x4}"),
+                _ when DiagnosticText.IsUnsafe(character) => builder.Append(CultureInfo.InvariantCulture, $"\\u{(int)character:x4}"),
                 _ => builder.Append(character),
             };
         }
@@ -457,6 +456,6 @@ internal static class BodyDifference
         {
             writer.WriteStringValue(value);
         }
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+        return DiagnosticText.Escape(Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length));
     }
 }
