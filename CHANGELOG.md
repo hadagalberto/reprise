@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added a contributor guide and verified README examples, CLI commands and configuration documentation against the implementation.
+- Made CLI processing errors identify the failing input or option without echoing parser data. Usage-report overflow now fails before printing a partial report.
+- Improved replay errors for unsupported cassette versions and invalid `REPRISE_MODE` settings. Cancellation during cassette writing now preserves the previous file before replacement.
+- Added regression coverage for the CLI executable, redaction options, legacy compressed requests, CI recording opt-in and cancelled writes.
+
 - Honor cancellation before replay consumes an exchange or HTTP recording saves a response.
 - Reject invalid Unicode in cassette and CLI JSON input, normalize prohibited HTTP header characters on capture, and emit a single Content-Length during timed replay.
 - Escape terminal controls in diagnostics and CLI output, sanitize encoded SSE IDs and event names, and bound cassette growth from inherited IDs.

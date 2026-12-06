@@ -166,6 +166,25 @@ public sealed class CassetteSerializationTests
         Assert.Throws<InvalidDataException>(() => CassetteStore.Read(file.Pathname));
     }
 
+    [Fact]
+    public void ReplayReportsTheUnsupportedVersionAndEscapesThePath()
+    {
+        // The v1 schema fixes formatVersion at 1. Unicode UAX #9 defines U+202E
+        // as a directional override, so it must appear visibly escaped in the error.
+        // https://www.unicode.org/reports/tr9/#Directional_Formatting_Characters
+        using var file = new TestCassette();
+        string directory = Path.GetDirectoryName(file.Pathname)!;
+        Directory.CreateDirectory(directory);
+        string path = Path.Combine(directory, "future\u202e.json");
+        File.WriteAllText(path, """{"formatVersion":2,"exchanges":[]}""");
+        var error = Assert.Throws<InvalidDataException>(() => new RepriseHandler(path,
+            new RepriseOptions { Mode = RepriseMode.Replay }));
+        Assert.Contains("version 2", error.Message, StringComparison.Ordinal);
+        Assert.Contains("version 1", error.Message, StringComparison.Ordinal);
+        Assert.Contains("future\\u202E.json", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain('\u202e', error.Message);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Reprise.Cli;
 using Xunit;
@@ -52,6 +53,66 @@ public sealed class CliTests
         Assert.Equal(0, show.Code);
         Assert.Contains("POST https://ollama.example.test/api/chat", show.Output, StringComparison.Ordinal);
         Assert.Contains("hello world", show.Output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DocumentedCommandsRunAgainstSyntheticInputs()
+    {
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette);
+        string prices = Path.Combine(directory, "prices.json");
+        string manifest = Path.Combine(directory, "run.json");
+        var inputs = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["<dir>"] = directory,
+            ["<cassette>"] = cassette.Pathname,
+            ["<prices.json>"] = prices,
+            ["<run-log>"] = manifest,
+        };
+        // The synthetic cassette is the only file listed and can be shown, checked and
+        // validated. Its two deltas concatenate and its price estimate is 0.0625.
+        // The published manifest predates the explicit fixture mtime, so prune keeps it.
+        var expected = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["ls"] = "example.json\n",
+            ["show"] = "hello world\n",
+            ["redact"] = "",
+            ["prune"] = "",
+            ["stats"] = "Estimated cost: 0.0625\n",
+            ["migrate"] = "Cassette already uses format version 1.\n",
+        };
+        File.SetLastWriteTimeUtc(cassette.Pathname, new DateTime(2022, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        const string prefix = "| `reprise ";
+        foreach (string line in File.ReadLines(Path.Combine(AppContext.BaseDirectory, "cli.md"))
+            .Where(line => line.StartsWith(prefix, StringComparison.Ordinal)))
+        {
+            string[] args = line[prefix.Length..line.IndexOf('`', prefix.Length)].Split(' ');
+            Assert.True(expected.Remove(args[0], out string? expectedOutput), $"Add an assertion for {args[0]}.");
+            if (args[0] == "stats")
+            {
+                File.WriteAllText(prices, PublishedJsonExample(0));
+            }
+            if (args[0] == "prune")
+            {
+                File.WriteAllText(manifest, PublishedJsonExample(1));
+            }
+            var result = Run(args.Select(arg => inputs.GetValueOrDefault(arg, arg)).ToArray());
+            Assert.Equal(0, result.Code);
+            Assert.Empty(result.Error);
+            Assert.NotNull(expectedOutput);
+            if (expectedOutput.Length == 0)
+            {
+                Assert.Empty(result.Output);
+            }
+            else
+            {
+                Assert.EndsWith(expectedOutput, result.Output, StringComparison.Ordinal);
+            }
+            File.Delete(prices);
+            File.Delete(manifest);
+        }
+        Assert.Empty(expected);
+        Assert.Equal(StreamCassette, File.ReadAllText(cassette.Pathname));
     }
 
     [Fact]
@@ -116,6 +177,28 @@ public sealed class CliTests
         Assert.Equal(1, Run("redact", "--check", "--pattern", "[", directory).Code);
     }
 
+    [Theory]
+    [InlineData("--json-path", "$.value", "$.other")]
+    [InlineData("--header", "X-Synthetic", "X-Other")]
+    [InlineData("--query-key", "session", "other")]
+    public void RedactAppliesAdditionalRulesWithoutRewritingTheFile(string option, string match, string absent)
+    {
+        // Each rule targets a different location. A rule for an absent field must pass.
+        // https://www.rfc-editor.org/rfc/rfc9535.html#section-2.2
+        using var cassette = new TestCassette();
+        const string original = """
+            {"formatVersion":1,"exchanges":[{"request":{"method":"GET","url":"https://example.test/?session=synthetic-query","headers":{"X-Synthetic":["synthetic-header"]},"contentHeaders":{}},
+            "response":{"statusCode":200,"version":"1.1","reasonPhrase":null,"headers":{},"contentHeaders":{"Content-Type":["application/json"]},"trailers":{},"body":{"kind":"json","json":{"value":"synthetic-body"}}}}]}
+            """;
+        string directory = Write(cassette, original);
+        Assert.Equal(0, Run("redact", "--check", directory, option, absent).Code);
+        var result = Run("redact", "--check", directory, option, match);
+        Assert.Equal(3, result.Code);
+        Assert.Equal("Review redaction in example.json\n", result.Error);
+        Assert.Empty(result.Output);
+        Assert.Equal(original, File.ReadAllText(cassette.Pathname));
+    }
+
     [Fact]
     public void PruneUsesRunManifestAndKeepsNewerCassettes()
     {
@@ -169,6 +252,154 @@ public sealed class CliTests
         Assert.Equal(1, Run("ls", Path.GetDirectoryName(cassette.Pathname)!).Code);
         Write(cassette, """{"formatVersion":1,"exchanges":[null]}""");
         Assert.Equal(1, Run("show", cassette.Pathname).Code);
+    }
+
+    [Fact]
+    public void ProcessingErrorsIdentifyTheInputThatNeedsAttention()
+    {
+        using var cassette = new TestCassette();
+        string directory = Path.GetDirectoryName(cassette.Pathname)!;
+        var root = Run("ls", directory);
+        Assert.Equal(1, root.Code);
+        Assert.Contains("cassette directory", root.Error, StringComparison.Ordinal);
+        Assert.Contains(directory, root.Error, StringComparison.Ordinal);
+
+        var missing = Run("show", cassette.Pathname);
+        Assert.Equal(1, missing.Code);
+        Assert.Contains("cassette", missing.Error, StringComparison.Ordinal);
+        Assert.Contains(cassette.Pathname, missing.Error, StringComparison.Ordinal);
+
+        Write(cassette, StreamCassette);
+        var fileAsDirectory = Run("ls", cassette.Pathname);
+        Assert.Equal(1, fileAsDirectory.Code);
+        Assert.Contains("directory", fileAsDirectory.Error, StringComparison.Ordinal);
+
+        // The documented table requires nonnegative rates and the manifest requires a UTC start.
+        // Rule and file contents can carry private values and must stay out of error output.
+        const string privateText = "synthetic-private-value";
+        string prices = Path.Combine(directory, "prices.json");
+        File.WriteAllText(prices, """{"synthetic-private-value":{"inputPerMillion":-1,"outputPerMillion":0}}""");
+        var stats = Run("stats", directory, "--prices", prices);
+        Assert.Equal(1, stats.Code);
+        Assert.Contains("--prices", stats.Error, StringComparison.Ordinal);
+        Assert.Contains("nonnegative", stats.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(privateText, stats.Error, StringComparison.Ordinal);
+
+        File.Delete(prices);
+        string log = Path.Combine(directory, "run.json");
+        File.WriteAllText(log, """{"startedAtUtc":"2021-01-01T00:00:00+03:00","used":[]} """);
+        var prune = Run("prune", directory, "--unused-since", log);
+        Assert.Equal(1, prune.Code);
+        Assert.Contains("--unused-since", prune.Error, StringComparison.Ordinal);
+        Assert.Contains("startedAtUtc", prune.Error, StringComparison.Ordinal);
+        Assert.Empty(prune.Output);
+        Assert.Equal(StreamCassette, File.ReadAllText(cassette.Pathname));
+    }
+
+    [Theory]
+    [InlineData("--pattern", "[synthetic-private-value")]
+    [InlineData("--json-path", "synthetic-private-value")]
+    public void InvalidRulesIdentifyTheirOptionWithoutEchoingTheRule(string option, string rule)
+    {
+        // An unclosed regex character class and a JSONPath missing its root are invalid.
+        // https://www.rfc-editor.org/rfc/rfc9535.html#section-2.2
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette);
+        var result = Run("redact", "--check", option, rule, directory);
+        Assert.Equal(1, result.Code);
+        Assert.Contains(option, result.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(rule, result.Error, StringComparison.Ordinal);
+        Assert.Empty(result.Output);
+        Assert.Equal(StreamCassette, File.ReadAllText(cassette.Pathname));
+    }
+
+    [Fact]
+    public void StatsOverflowDoesNotPrintAnIncompleteReport()
+    {
+        // With two million output tokens, the estimate is twice the largest .NET decimal.
+        // A report whose cost cannot be represented must fail before emitting any table rows.
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette.Replace("2000", "2000000", StringComparison.Ordinal));
+        string prices = Path.Combine(directory, "prices.json");
+        File.WriteAllText(prices, """{"example":{"inputPerMillion":0,"outputPerMillion":79228162514264337593543950335}}""");
+        var result = Run("stats", directory, "--prices", prices);
+        Assert.Equal(1, result.Code);
+        Assert.Contains("too large", result.Error, StringComparison.Ordinal);
+        Assert.Empty(result.Output);
+    }
+
+    [Fact]
+    public void PruneValidatesEveryCandidateBeforeDeleting()
+    {
+        // At the manifest's start, example.json is old and unlisted. A later invalid
+        // cassette must fail validation before the command can delete the first one.
+        using var cassette = new TestCassette();
+        string directory = Write(cassette, StreamCassette);
+        File.SetLastWriteTimeUtc(cassette.Pathname, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        string invalid = Path.Combine(directory, "zzz-invalid.json");
+        File.WriteAllText(invalid, """{"formatVersion":1,"exchanges":[null]}""");
+        string log = Path.Combine(directory, "run.json");
+        File.WriteAllText(log, PublishedJsonExample(1));
+        var result = Run("prune", directory, "--unused-since", log);
+        Assert.Equal(1, result.Code);
+        Assert.Contains("zzz-invalid.json", result.Error, StringComparison.Ordinal);
+        Assert.Empty(result.Output);
+        Assert.Equal(StreamCassette, File.ReadAllText(cassette.Pathname));
+    }
+
+    [Fact]
+    public async Task ExecutableReturnsAProcessingErrorWithoutAStackTrace()
+    {
+        // The v1 schema requires a string HTTP method. Run the built entry point to
+        // check the actual process exit status and output streams for an invalid file.
+        using var cassette = new TestCassette();
+        string path = Path.Combine(Write(cassette, StreamCassette), "invalid\u202e.json");
+        File.WriteAllText(path, StreamCassette.Replace("\"method\":\"POST\"", "\"method\":null", StringComparison.Ordinal));
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        start.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "Reprise.Cli.dll"));
+        start.ArgumentList.Add("show");
+        start.ArgumentList.Add(path);
+        using var process = Process.Start(start)!;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            char[] output = new char[4096];
+            char[] error = new char[4096];
+            var outputLength = process.StandardOutput.ReadBlockAsync(output.AsMemory(), deadline.Token).AsTask();
+            var errorLength = process.StandardError.ReadBlockAsync(error.AsMemory(), deadline.Token).AsTask();
+            Assert.Equal(0, await outputLength);
+            int length = await errorLength;
+            Assert.InRange(length, 1, error.Length - 1);
+            await process.WaitForExitAsync(deadline.Token);
+            Assert.Equal(1, process.ExitCode);
+            string message = new string(error, 0, length).TrimEnd();
+            Assert.DoesNotContain('\n', message);
+            Assert.Contains("format version 1", message, StringComparison.Ordinal);
+            Assert.Contains("invalid\\u202E.json", message, StringComparison.Ordinal);
+            Assert.DoesNotContain('\u202e', message);
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                try
+                {
+                    process.Kill();
+                }
+                catch (InvalidOperationException) when (process.HasExited)
+                {
+                    // The process can exit between the status check and termination.
+                }
+                Assert.True(process.WaitForExit(10_000), "The CLI did not exit after termination.");
+            }
+        }
     }
 
     [Theory]
@@ -296,6 +527,28 @@ public sealed class CliTests
         Assert.DoesNotContain('\u009b', result.Output);
         Assert.DoesNotContain('\u202e', result.Output);
         Assert.DoesNotContain('\r', result.Output);
+    }
+
+    [Theory]
+    [InlineData("data: plain event\n\n", "plain event")]
+    [InlineData("data: {\"type\":\"response.output_text.delta\",\"delta\":\"\\ud800\"}\n\n",
+        "{\"type\":\"response.output_text.delta\",\"delta\":\"\\ud800\"}")]
+    public void ShowFallsBackToSseDataWithoutARecognizedTextDelta(string wire, string expected)
+    {
+        // SSE data is text, even if the payload fails to represent valid Unicode JSON.
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        // https://www.rfc-editor.org/rfc/rfc8259.html#section-8.2
+        using var cassette = new TestCassette();
+        string wireJson = System.Text.Json.JsonSerializer.Serialize(wire);
+        const string fixture = """
+            {"formatVersion":1,"exchanges":[{"request":{"method":"GET","url":"https://example.test/","headers":{},"contentHeaders":{}},
+            "response":{"statusCode":200,"version":"1.1","reasonPhrase":null,"headers":{},"contentHeaders":{"Content-Type":["text/event-stream"]},"trailers":{},"body":{"kind":"sse","sse":[{"wire":"WIRE-VALUE"}]}}}]}
+            """;
+        Write(cassette, fixture.Replace("\"WIRE-VALUE\"", wireJson, StringComparison.Ordinal));
+        var result = Run("show", cassette.Pathname);
+        Assert.Equal(0, result.Code);
+        Assert.Empty(result.Error);
+        Assert.Equal($"GET https://example.test/\nHTTP 200\n{expected}\n", result.Output);
     }
 
     [Fact]

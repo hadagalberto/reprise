@@ -8,7 +8,9 @@ internal static class UsageReport
 {
     public static void Print(string root, string pricesPath, TextWriter output)
     {
-        var prices = ReadPrices(pricesPath);
+        var prices = CassetteFiles.ReadInput(pricesPath, "--prices table",
+            "Supply a JSON object keyed by model with nonnegative inputPerMillion and outputPerMillion rates",
+            () => ReadPrices(pricesPath));
         var models = new SortedDictionary<string, Counts>(StringComparer.Ordinal);
         var cassettes = new List<(string Path, Counts Counts, int WithUsage, int Exchanges)>();
         int exchanges = 0;
@@ -17,7 +19,7 @@ internal static class UsageReport
         Counts totals = default;
         foreach (var (path, relative) in CassetteFiles.Enumerate(root, pricesPath))
         {
-            var recorded = CassetteStore.Read(path, allowMissing: false);
+            var recorded = CassetteFiles.ReadCassette(path);
             int cassetteWithUsage = 0;
             Counts cassetteTotals = default;
             foreach (var exchange in recorded)
@@ -44,6 +46,24 @@ internal static class UsageReport
             totals += cassetteTotals;
         }
 
+        // Finish calculation before emitting a report so overflow leaves stdout empty.
+        var estimates = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        decimal cost = 0;
+        bool partial = unknownModel > 0 || exchanges != withUsage;
+        foreach (var (model, counts) in models)
+        {
+            if (prices.TryGetValue(model, out var price))
+            {
+                decimal amount = counts.Input / 1_000_000m * price.Input + counts.Output / 1_000_000m * price.Output;
+                estimates.Add(model, amount);
+                cost += amount;
+            }
+            else
+            {
+                partial = true;
+            }
+        }
+
         output.WriteLine("Cassette\tInput\tOutput\tTotal\tExchanges reporting usage");
         foreach (var (path, counts, reporting, recorded) in cassettes)
         {
@@ -51,21 +71,9 @@ internal static class UsageReport
         }
 
         output.WriteLine("Model\tInput\tOutput\tTotal\tEstimated cost");
-        decimal cost = 0;
-        bool partial = unknownModel > 0 || exchanges != withUsage;
         foreach (var (model, counts) in models)
         {
-            string estimate = "unpriced";
-            if (prices.TryGetValue(model, out var price))
-            {
-                decimal amount = counts.Input / 1_000_000m * price.Input + counts.Output / 1_000_000m * price.Output;
-                estimate = amount.ToString(CultureInfo.InvariantCulture);
-                cost += amount;
-            }
-            else
-            {
-                partial = true;
-            }
+            string estimate = estimates.TryGetValue(model, out decimal amount) ? amount.ToString(CultureInfo.InvariantCulture) : "unpriced";
             output.WriteLine(FormattableString.Invariant($"{DiagnosticText.Escape(model)}\t{counts.Input}\t{counts.Output}\t{counts.Total}\t{estimate}"));
         }
         output.WriteLine(FormattableString.Invariant($"Total\t{totals.Input}\t{totals.Output}\t{totals.Total}"));

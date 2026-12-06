@@ -9,7 +9,7 @@ A session is one `RepriseHandler` instance or one client built with `UseReprise`
 | `Auto` | Replay eligible exchanges from the cassette opened at startup. Send misses and save their recordings before the next expected exchange. With `AnyOrder`, append new recordings. With `CI=true`, throw on misses by default. Set `FailOnCi` to false to opt into live requests on CI. |
 | `Passthrough` | Send all requests without reading or writing the cassette. |
 
-`REPRISE_MODE` overrides the configured mode for a new handler. Mode names and the value of `CI=true` are case insensitive.
+`Auto` is the default mode. `REPRISE_MODE` overrides the configured mode for a new HTTP handler or typed AI session. It accepts `Auto`, `Record`, `Replay` and `Passthrough`, case insensitively and with surrounding whitespace ignored. An empty value leaves the configured mode in effect. `CI=true` is case insensitive and affects only Auto misses. A missing cassette starts an empty session, so Replay reports a miss and Auto follows its usual miss policy. An invalid or unsupported cassette fails when a Replay or Auto session opens it.
 
 ## Matching
 
@@ -25,7 +25,7 @@ Recorded responses pass data to the live caller as it reads. Read to EOF to save
 
 Recording replaces CR, LF and NUL in captured header values with spaces. The v1 reader rejects stored header values containing those characters. SSE uses base64 for the entire body if inherited event IDs would make its parsed metadata exceed the size budget. Replay still returns the saved wire bytes. [RFC 9110 field values](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5)
 
-Completed recordings at the same insertion point are ordered by request start. Each save writes and flushes a temporary file beside the destination, then replaces the destination in one rename. Tests terminate a writer during a partial write and verify that the previous cassette is intact or the destination is absent. Multiple writers to the same path are unsupported. Windows can refuse to replace a cassette while an external reader holds it open.
+Completed recordings at the same insertion point are ordered by request start. Each save writes and flushes a temporary file beside the destination, then replaces the destination in one rename. Cancellation observed before replacement leaves the previous cassette intact and removes the temporary file. Tests also terminate a writer during a partial write and verify that the previous cassette is intact or the destination is absent. Use one writer per path. Windows can refuse to replace a cassette while an external reader holds it open.
 
 ## Stream timing
 

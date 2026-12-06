@@ -114,6 +114,31 @@ public sealed class CompressionTests
     }
 
     [Fact]
+    public async Task LegacyEncodedRequestMatchesByItsDecodedJsonValue()
+    {
+        // RFC 9110 §8.4 describes Content-Encoding as a coding applied to the
+        // representation. Decode this hand-written v1 request from the BCL gzip fixture.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4
+        byte[] encoded = Encode("""{"input":"one","model":"example"}"""u8.ToArray(), "gzip");
+        using var cassette = new TestCassette();
+        Directory.CreateDirectory(Path.GetDirectoryName(cassette.Pathname)!);
+        string legacy = $$"""
+            {"formatVersion":1,"exchanges":[{"request":{"method":"POST","url":"{{Address}}","headers":{},"contentHeaders":{"Content-Type":["application/json"],"Content-Encoding":["gzip"]},"body":{"kind":"base64","base64":"{{Convert.ToBase64String(encoded)}}"} },
+            "response":{"statusCode":200,"version":"1.1","reasonPhrase":"OK","headers":{},"contentHeaders":{},"trailers":{},"body":{"kind":"text","text":"cached legacy response"} } }]}
+            """;
+        await File.WriteAllTextAsync(cassette.Pathname, legacy, Token);
+
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay, (_, _) =>
+            throw new InvalidOperationException("Legacy replay must stay offline."));
+        using var wrong = new StringContent("""{"model":"example","input":"wrong"}""", Encoding.UTF8, "application/json");
+        await Assert.ThrowsAsync<CassetteMissException>(() => replay.PostAsync(new Uri(Address), wrong, Token));
+        using var matching = new StringContent("""{ "model": "example", "input": "one" }""", Encoding.UTF8, "application/json");
+        using var response = await replay.PostAsync(new Uri(Address), matching, Token);
+        Assert.Equal("cached legacy response", await response.Content.ReadAsStringAsync(Token));
+        Assert.Equal(legacy, await File.ReadAllTextAsync(cassette.Pathname, Token));
+    }
+
+    [Fact]
     public async Task UnsupportedOrMalformedEncodingsStillFailClosed()
     {
         // A body that cannot be decoded cannot be inspected, so body rules omit it.

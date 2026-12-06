@@ -19,10 +19,14 @@ internal static class CassetteStore
         {
             using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
             var cassette = JsonSerializer.Deserialize(input, ReadContext.Cassette);
-            if (cassette is null || cassette.FormatVersion != CurrentVersion || cassette.Exchanges is null ||
-                !cassette.Exchanges.All(IsValid))
+            if (cassette is not null && cassette.FormatVersion != CurrentVersion)
             {
-                throw new InvalidDataException($"Invalid or unsupported Reprise cassette '{path}'.");
+                throw new InvalidDataException(FormattableString.Invariant(
+                    $"Reprise cassette '{DiagnosticText.Escape(path)}' uses unsupported format version {cassette.FormatVersion}. This build supports format version {CurrentVersion}."));
+            }
+            if (cassette?.Exchanges is null || !cassette.Exchanges.All(IsValid))
+            {
+                throw new InvalidDataException($"Invalid Reprise cassette '{DiagnosticText.Escape(path)}'.");
             }
             return cassette.Exchanges;
         }
@@ -37,18 +41,18 @@ internal static class CassetteStore
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
             // System.Text.Json can defer Unicode decoding until validation reads a string.
-            throw new InvalidDataException($"Invalid Reprise cassette '{path}'.", error);
+            throw new InvalidDataException($"Invalid Reprise cassette '{DiagnosticText.Escape(path)}'.", error);
         }
     }
 
-    public static void Write(string path, CassetteExchange[] exchanges) =>
+    public static void Write(string path, CassetteExchange[] exchanges, CancellationToken cancellationToken = default) =>
         WriteAtomically(path, output =>
         {
             JsonSerializer.Serialize(output, new Cassette(CurrentVersion, exchanges), CassetteJsonContext.Default.Cassette);
             output.WriteByte((byte)'\n');
-        });
+        }, cancellationToken);
 
-    internal static void WriteAtomically(string path, Action<FileStream> write)
+    internal static void WriteAtomically(string path, Action<FileStream> write, CancellationToken cancellationToken = default)
     {
         string directory = Path.GetDirectoryName(path)!;
         Directory.CreateDirectory(directory);
@@ -61,6 +65,7 @@ internal static class CassetteStore
                 write(output);
                 output.Flush(flushToDisk: true);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryPath, path, overwrite: true);
         }
         catch

@@ -126,7 +126,7 @@ internal sealed class CassetteSession
             recordings.Add(key, new CassetteExchange(request, response));
             try
             {
-                CassetteStore.Write(path, MergeExchanges());
+                CassetteStore.Write(path, MergeExchanges(), cancellationToken);
             }
             catch
             {
@@ -166,7 +166,7 @@ internal sealed class CassetteSession
                 }
             }
 
-            throw new ArgumentException($"Invalid REPRISE_MODE '{value}'. Use Auto, Record, Replay or Passthrough.");
+            throw new ArgumentException("Invalid REPRISE_MODE. Use Auto, Record, Replay or Passthrough.");
         }
         if (!Enum.IsDefined(configured))
         {
