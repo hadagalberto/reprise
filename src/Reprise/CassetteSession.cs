@@ -75,7 +75,9 @@ internal sealed class CassetteSession
                 }
 
                 var recorded = recordedRequests[i];
-                if (matcher.IsMatch(recorded, actual))
+                bool isMatch = matcher.IsMatch(recorded, actual);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (isMatch)
                 {
                     var response = existing[i].Response;
                     consumed[i] = true;
@@ -97,6 +99,7 @@ internal sealed class CassetteSession
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             if (Mode != RepriseMode.Replay && !failOnCi)
             {
                 position = anyOrder ? existing.Length : nextReplay;
@@ -104,8 +107,9 @@ internal sealed class CassetteSession
             }
             miss = RequestDiff.Miss(actual, closest, closestDifference,
                 Mode == RepriseMode.Replay ? "Replay is offline." : "Auto recording is disabled on CI.",
-                closest is null || closestDifference.Body ? null : defaultMatcher.DescribeBodyDifference(closest, actual));
+                defaultMatcher);
         }
+        cancellationToken.ThrowIfCancellationRequested();
         onMiss?.Invoke(miss);
         throw miss;
     }
@@ -122,7 +126,7 @@ internal sealed class CassetteSession
             recordings.Add(key, new CassetteExchange(request, response));
             try
             {
-                CassetteStore.Write(path, MergeExchanges());
+                CassetteStore.Write(path, MergeExchanges(), cancellationToken);
             }
             catch
             {
@@ -162,7 +166,7 @@ internal sealed class CassetteSession
                 }
             }
 
-            throw new ArgumentException($"Invalid REPRISE_MODE '{value}'. Use Auto, Record, Replay or Passthrough.");
+            throw new ArgumentException("Invalid REPRISE_MODE. Use Auto, Record, Replay or Passthrough.");
         }
         if (!Enum.IsDefined(configured))
         {

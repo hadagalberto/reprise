@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added a contributor guide and verified README examples, CLI commands and configuration documentation against the implementation.
+- Made CLI processing errors identify the failing input or option without echoing parser data. Usage-report overflow now fails before printing a partial report.
+- Improved replay errors for unsupported cassette versions and invalid `REPRISE_MODE` settings. Cancellation during cassette writing now preserves the previous file before replacement.
+- Added regression coverage for the CLI executable, redaction options, legacy compressed requests, CI recording opt-in and cancelled writes.
+
+- Honor cancellation before replay consumes an exchange or HTTP recording saves a response.
+- Reject invalid Unicode in cassette and CLI JSON input, normalize prohibited HTTP header characters on capture, and emit a single Content-Length during timed replay.
+- Escape terminal controls in diagnostics and CLI output, sanitize encoded SSE IDs and event names, and bound cassette growth from inherited IDs.
+
 - Fixed replay miss diagnostics for long bodies: the miss now names the first differing JSON path or byte offset with surrounding text instead of two identical truncated previews.
 - Fixed compressed bodies: `gzip`, `deflate` and `br` content are decoded before redaction and matching instead of being omitted or compared as compressed bytes. Corrupt `br` bodies are treated as undecodable instead of failing the recording.
 - Enforced the 90% line coverage gate for every shipped library across the xUnit, NUnit and MSTest hosts.

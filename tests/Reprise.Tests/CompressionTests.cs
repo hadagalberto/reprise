@@ -114,6 +114,31 @@ public sealed class CompressionTests
     }
 
     [Fact]
+    public async Task LegacyEncodedRequestMatchesByItsDecodedJsonValue()
+    {
+        // RFC 9110 §8.4 describes Content-Encoding as a coding applied to the
+        // representation. Decode this hand-written v1 request from the BCL gzip fixture.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4
+        byte[] encoded = Encode("""{"input":"one","model":"example"}"""u8.ToArray(), "gzip");
+        using var cassette = new TestCassette();
+        Directory.CreateDirectory(Path.GetDirectoryName(cassette.Pathname)!);
+        string legacy = $$"""
+            {"formatVersion":1,"exchanges":[{"request":{"method":"POST","url":"{{Address}}","headers":{},"contentHeaders":{"Content-Type":["application/json"],"Content-Encoding":["gzip"]},"body":{"kind":"base64","base64":"{{Convert.ToBase64String(encoded)}}"} },
+            "response":{"statusCode":200,"version":"1.1","reasonPhrase":"OK","headers":{},"contentHeaders":{},"trailers":{},"body":{"kind":"text","text":"cached legacy response"} } }]}
+            """;
+        await File.WriteAllTextAsync(cassette.Pathname, legacy, Token);
+
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay, (_, _) =>
+            throw new InvalidOperationException("Legacy replay must stay offline."));
+        using var wrong = new StringContent("""{"model":"example","input":"wrong"}""", Encoding.UTF8, "application/json");
+        await Assert.ThrowsAsync<CassetteMissException>(() => replay.PostAsync(new Uri(Address), wrong, Token));
+        using var matching = new StringContent("""{ "model": "example", "input": "one" }""", Encoding.UTF8, "application/json");
+        using var response = await replay.PostAsync(new Uri(Address), matching, Token);
+        Assert.Equal("cached legacy response", await response.Content.ReadAsStringAsync(Token));
+        Assert.Equal(legacy, await File.ReadAllTextAsync(cassette.Pathname, Token));
+    }
+
+    [Fact]
     public async Task UnsupportedOrMalformedEncodingsStillFailClosed()
     {
         // A body that cannot be decoded cannot be inspected, so body rules omit it.
@@ -137,6 +162,93 @@ public sealed class CompressionTests
             Assert.DoesNotContain("synthetic-secret", disk, StringComparison.Ordinal);
             Assert.DoesNotContain(Convert.ToBase64String(body), disk, StringComparison.Ordinal);
         }
+    }
+
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("deflate")]
+    [InlineData("br")]
+    public void TruncatedCodingCannotBecomeAnIdentityCodedRecording(string coding)
+    {
+        // RFC 1952 §2.3.1 and RFC 1950 §2.2 require trailers. RFC 7932 §9.2 requires a
+        // complete last meta-block. Removing the final byte means the member is incomplete.
+        // https://www.rfc-editor.org/rfc/rfc1952.html#section-2.3.1
+        // https://www.rfc-editor.org/rfc/rfc1950.html#section-2.2
+        // https://www.rfc-editor.org/rfc/rfc7932.html#section-9.2
+        var plain = "synthetic payload"u8.ToArray();
+        var complete = Encode(plain, coding);
+        var headers = new Dictionary<string, string[]> { ["Content-Encoding"] = [coding] };
+        Assert.True(ContentCoding.TryDecode(complete, headers, out var decoded));
+        Assert.Equal(plain, decoded);
+        byte[] truncated = complete[..^1];
+        Assert.False(ContentCoding.TryDecode(truncated, headers, out var opaque));
+        Assert.Equal(truncated, opaque);
+    }
+
+    [Fact]
+    public void ConcatenatedGzipMembersDecodeInOrder()
+    {
+        // RFC 1952 §2.2 defines a gzip file as a sequence of independently encoded members.
+        // https://www.rfc-editor.org/rfc/rfc1952.html#section-2.2
+        byte[] encoded = [.. Encode("first"u8.ToArray(), "gzip"), .. Encode("second"u8.ToArray(), "gzip")];
+        Assert.True(ContentCoding.TryDecode(encoded, new() { ["Content-Encoding"] = ["gzip"] }, out var decoded));
+        Assert.Equal("firstsecond"u8.ToArray(), decoded);
+    }
+
+    [Fact]
+    public void ExpansionBudgetKeepsOpaqueDataOrOmitsItWhenRulesApply()
+    {
+        // The audit sets a 64 MiB per-layer output limit. The independent compressor sends
+        // that many bytes plus one, without allocating the expanded fixture in the test.
+        using var buffer = new MemoryStream();
+        using (var encoder = new GZipStream(buffer, CompressionLevel.Fastest, leaveOpen: true))
+        {
+            var block = new byte[64 * 1024];
+            for (int i = 0; i < 1024; i++)
+            {
+                encoder.Write(block);
+            }
+            encoder.WriteByte(0);
+        }
+        byte[] encoded = buffer.ToArray();
+        static Dictionary<string, string[]> Headers() => new() { ["Content-Encoding"] = ["gzip"] };
+        Assert.False(ContentCoding.TryDecode(encoded, Headers(), out var opaque));
+        Assert.Same(encoded, opaque);
+        var headers = Headers();
+        Assert.Empty(new CassetteProtection(new RedactionOptions { BodyRegexPatterns = ["secret"] }).ProtectBody(encoded, headers));
+        Assert.Empty(headers);
+    }
+
+    [Fact]
+    public void CommaCombinedIdentityCodingsDoNotPreventBodyRedaction()
+    {
+        // RFC 9110 §§5.2 and 8.4: the same list can be supplied in a combined field or
+        // as multiple field lines. The reserved identity token denotes no encoding.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4
+        var headers = new Dictionary<string, string[]>
+        {
+            ["Content-Encoding"] = ["identity, identity"],
+            ["Content-Type"] = ["application/json"],
+        };
+        byte[] json = """{"value":"synthetic-secret"}"""u8.ToArray();
+        var protection = new CassetteProtection(new RedactionOptions { BodyJsonPaths = ["$.value"] });
+        byte[] safe = protection.ProtectBody(json, headers);
+        Assert.Equal("[REDACTED]", JsonElement.Parse(safe).GetProperty("value").GetString());
+    }
+
+    [Theory]
+    [InlineData(8, true)]
+    [InlineData(9, false)]
+    public void DecoderBoundsTheNumberOfLayers(int layers, bool accepted)
+    {
+        // Each list entry in RFC 9110 §8.4 requires a separate decoder. The project
+        // caps that work at eight layers, including when each layer is small.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-8.4
+        string coding = string.Join(", ", Enumerable.Repeat("gzip", layers));
+        byte[] plain = "sample"u8.ToArray();
+        byte[] encoded = Encode(plain, coding);
+        Assert.Equal(accepted, ContentCoding.TryDecode(encoded, new() { ["Content-Encoding"] = [coding] }, out var result));
+        Assert.Equal(accepted ? plain : encoded, result);
     }
 
     private static HttpResponseMessage Compressed(byte[] bytes, string coding)

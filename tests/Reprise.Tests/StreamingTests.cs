@@ -52,7 +52,27 @@ public sealed class StreamingTests
         Assert.Equal("18446744073709551616", frame.Retry);
     }
 
-    [Property(MaxTest = 250)]
+    [Fact]
+    public async Task PersistentIdsCannotAmplifyCassetteSizePerEvent()
+    {
+        // WHATWG SSE §9.2.6 keeps the last event ID across events. It appears just once
+        // on the wire below. Duplicating 32 KiB on each of 32 events exceeds 1 MiB.
+        // https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation
+        using var cassette = new TestCassette();
+        string wire = "id: " + new string('x', 32 * 1024) + "\n" + string.Concat(Enumerable.Repeat("data: x\n\n", 32));
+        using (var record = HandlerTests.Create(cassette, RepriseMode.Record, (_, _) =>
+            Task.FromResult(HandlerTests.Reply(wire, "text/event-stream"))))
+        {
+            Assert.Equal(wire, await HandlerTests.GetAsync(record));
+        }
+        // The stored body can keep the original wire in v1 base64, which uses four
+        // characters per three octets. Allow ample space for the cassette metadata.
+        Assert.True(new FileInfo(cassette.Pathname).Length < 2 * wire.Length);
+        using var replay = HandlerTests.Create(cassette, RepriseMode.Replay);
+        Assert.Equal(wire, await HandlerTests.GetAsync(replay));
+    }
+
+    [Property(MaxTest = 250, Replay = "103,307")]
     public bool ValidSseRoundTrips(byte[] choices, bool includeBom)
     {
         // The fixture generator uses the WHATWG ABNF. The input bytes and the
@@ -84,7 +104,7 @@ public sealed class StreamingTests
         ":", "unknown: value", "field-without-colon",
     ];
 
-    [Property(MaxTest = 500)]
+    [Property(MaxTest = 500, Replay = "709,811")]
     public bool ParsedFieldsMatchAReferenceWhatwgParser(byte[] choices, bool includeBom)
     {
         // The oracle below is a direct transcription of the WHATWG "Interpreting an event stream"
@@ -198,6 +218,7 @@ public sealed class StreamingTests
     [InlineData("{bad}\n")]
     [InlineData("{\r \"x\": 1}\n")]
     [InlineData("true false\n")]
+    [InlineData("\"\\uD800\"\n")]
     public void NdjsonRejectsInvalidRecords(string wire)
     {
         // The NDJSON specification requires one JSON value on each nonempty line and an LF terminator.

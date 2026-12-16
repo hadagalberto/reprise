@@ -8,6 +8,28 @@ namespace Reprise.Tests;
 
 public sealed class HandlerTests
 {
+    [Theory]
+    [InlineData(" { \"value\":\"\\uD800\" } ")]
+    [InlineData(" { \"\\uD800\":1 } ")]
+    public async Task LoneSurrogateEscapesAreRecordedAndMatchedAsOpaqueBytes(string body)
+    {
+        // RFC 8259 §8.2 warns that escaped unpaired surrogates have unpredictable behavior.
+        // There is no Unicode scalar value for the escape. The valid fallback is the exact wire.
+        // https://www.rfc-editor.org/rfc/rfc8259.html#section-8.2
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        var endpoint = new Uri("https://api.example.test/v1");
+        using (var record = Create(cassette, RepriseMode.Record, (_, _) => Task.FromResult(Reply(body, "application/json"))))
+        using (var reply = await record.PostAsync(endpoint, new StringContent(body, Encoding.UTF8, "application/json"), token))
+        {
+            Assert.Equal(body, await reply.Content.ReadAsStringAsync(token));
+        }
+        using var replay = Create(cassette, RepriseMode.Replay);
+        await Assert.ThrowsAsync<CassetteMissException>(() => replay.PostAsync(endpoint,
+            new StringContent(body.Trim(), Encoding.UTF8, "application/json"), token));
+        using var replayed = await replay.PostAsync(endpoint, new StringContent(body, Encoding.UTF8, "application/json"), token);
+        Assert.Equal(body, await replayed.Content.ReadAsStringAsync(token));
+    }
     private const string Address = "https://api.example.test/v1";
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 

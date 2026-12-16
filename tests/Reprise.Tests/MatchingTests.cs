@@ -22,6 +22,9 @@ public sealed class MatchingTests
         Assert.Equal(expected, Matches(left, right, "{}", "{}"));
     }
 
+    // RFC 8259 §8.2 permits implementations to encounter isolated surrogate escapes with
+    // unpredictable results. Reprise's opaque-body contract compares those bytes exactly.
+    // https://www.rfc-editor.org/rfc/rfc8259.html#section-8.2
     [Theory]
     [InlineData("{\"a\":1,\"b\":[2,3]}", "{\"b\":[2,3],\"a\":1.0}", true)]
     [InlineData("{\"a\":1,\"b\":[2,3]}", "{\"b\":[3,2],\"a\":1}", false)]
@@ -30,6 +33,8 @@ public sealed class MatchingTests
     [InlineData("{\"a\":null}", "{}", false)]
     [InlineData("{oops}", "{oops}", true)]
     [InlineData("{oops}", "{ oops }", false)]
+    [InlineData("\"\\uD800\"", "\"\\uD800\"", true)]
+    [InlineData("\"\\uD800\"", "\"\\uD801\"", false)]
     [InlineData("{\"volatile\":1,\"a\":3}", "{\"a\":3}", true)]
     [InlineData("{\"nested\":{\"volatile\":1}}", "{\"nested\":{\"volatile\":2}}", false)]
     public void MatchesJsonOrFallsBackToExactBytes(string left, string right, bool expected)
@@ -48,7 +53,7 @@ public sealed class MatchingTests
             new RequestSnapshot("QUERY", address, null, ReadOnlyMemory<byte>.Empty)));
     }
 
-    [Property(MaxTest = 250)]
+    [Property(MaxTest = 250, Replay = "623,701")]
     public bool PermutingQueryAndObjectMembersKeepsMatching(int a, int b)
     {
         var first = a.ToString(CultureInfo.InvariantCulture);

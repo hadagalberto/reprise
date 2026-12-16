@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Net;
 
 namespace Reprise;
@@ -5,12 +6,12 @@ namespace Reprise;
 internal sealed class RecordingContent : HttpContent
 {
     private readonly HttpContent original;
-    private readonly Action<byte[], RecordedChunk[]?> commit;
+    private readonly Action<byte[], RecordedChunk[]?, CancellationToken> commit;
     private readonly TimeProvider? clock;
     private readonly bool checkChatTerminator;
     private RecordingStream? input;
 
-    public RecordingContent(HttpContent original, Action<byte[], RecordedChunk[]?> commit, TimeProvider? clock, bool checkChatTerminator)
+    public RecordingContent(HttpContent original, Action<byte[], RecordedChunk[]?, CancellationToken> commit, TimeProvider? clock, bool checkChatTerminator)
     {
         this.original = original;
         this.commit = commit;
@@ -41,7 +42,20 @@ internal sealed class RecordingContent : HttpContent
     protected override void SerializeToStream(Stream stream, TransportContext? context, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        CreateContentReadStream(cancellationToken).CopyTo(stream);
+        var source = (RecordingStream)CreateContentReadStream(cancellationToken);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+            int read;
+            while ((read = source.Read(buffer, cancellationToken)) != 0)
+            {
+                stream.Write(buffer, 0, read);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
     }
 
     protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
@@ -75,13 +89,15 @@ internal sealed class RecordingContent : HttpContent
         }
     }
 
-    private sealed class RecordingStream(Stream original, Action<byte[], RecordedChunk[]?> commit, TimeProvider? clock, bool checkChatTerminator) : Stream
+    private sealed class RecordingStream(Stream original, Action<byte[], RecordedChunk[]?, CancellationToken> commit,
+        TimeProvider? clock, bool checkChatTerminator) : Stream
     {
         private readonly MemoryStream captured = new();
         private readonly List<RecordedChunk>? chunks = clock is null ? null : [];
         private long previousTimestamp;
+        private int activeReads;
+        private int disposed;
         private bool recordingFinished;
-        private bool disposed;
 
         public override bool CanRead => original.CanRead;
         public override bool CanSeek => false;
@@ -91,18 +107,27 @@ internal sealed class RecordingContent : HttpContent
 
         public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
-        public override int Read(Span<byte> buffer)
+        public override int Read(Span<byte> buffer) => Read(buffer, CancellationToken.None);
+
+        public int Read(Span<byte> buffer, CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref activeReads);
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int read = original.Read(buffer);
-                Capture(buffer, read);
+                cancellationToken.ThrowIfCancellationRequested();
+                Capture(buffer, read, cancellationToken);
                 return read;
             }
             catch
             {
                 recordingFinished = true;
                 throw;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref activeReads);
             }
         }
 
@@ -111,10 +136,13 @@ internal sealed class RecordingContent : HttpContent
 
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            Interlocked.Increment(ref activeReads);
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int read = await original.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-                Capture(buffer.Span, read);
+                cancellationToken.ThrowIfCancellationRequested();
+                Capture(buffer.Span, read, cancellationToken);
                 return read;
             }
             catch
@@ -122,9 +150,13 @@ internal sealed class RecordingContent : HttpContent
                 recordingFinished = true;
                 throw;
             }
+            finally
+            {
+                Interlocked.Decrement(ref activeReads);
+            }
         }
 
-        private void Capture(ReadOnlySpan<byte> buffer, int read)
+        private void Capture(ReadOnlySpan<byte> buffer, int read, CancellationToken cancellationToken)
         {
             if (recordingFinished || buffer.IsEmpty)
             {
@@ -142,14 +174,14 @@ internal sealed class RecordingContent : HttpContent
                 }
                 return;
             }
-            Commit();
+            Commit(cancellationToken);
             captured.Dispose();
         }
 
-        private void Commit()
+        private void Commit(CancellationToken cancellationToken)
         {
             recordingFinished = true;
-            commit(captured.ToArray(), chunks?.Count > 0 ? chunks.ToArray() : null);
+            commit(captured.ToArray(), chunks?.Count > 0 ? chunks.ToArray() : null, cancellationToken);
         }
 
         public override void Flush() => throw new NotSupportedException();
@@ -159,18 +191,18 @@ internal sealed class RecordingContent : HttpContent
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && !disposed)
+            if (disposing && Interlocked.Exchange(ref disposed, 1) == 0)
             {
-                disposed = true;
                 try
                 {
                     // OpenAI Chat SDKs may stop at the documented terminal event without observing EOF.
                     // https://platform.openai.com/docs/api-reference/chat/create
-                    if (!recordingFinished && checkChatTerminator &&
+                    // HttpContent can dispose the stream from a cancellation callback during a read.
+                    if (Volatile.Read(ref activeReads) == 0 && !recordingFinished && checkChatTerminator &&
                         SseCodec.Parse(captured.GetBuffer().AsSpan(0, (int)captured.Length)).LastOrDefault()
                             is { Base64: null, Event: "message", Data: "[DONE]" })
                     {
-                        Commit();
+                        Commit(CancellationToken.None);
                     }
                 }
                 finally

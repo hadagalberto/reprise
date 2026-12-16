@@ -6,7 +6,7 @@
 | NUnit 5 | `Reprise.NUnit` | `Reprise.NUnit.Cassette.ForCurrentTest` |
 | MSTest | `Reprise.MSTest` | `Reprise.MSTest.Cassette.ForCurrentTest`, with the current `TestContext` as the first argument |
 
-Call the factory inside a running test. The returned `CassetteFixture.Path` identifies that test case's file. Call `CreateHandler` with the desired `RepriseOptions` and pass the handler to `HttpClient`. For a live recording with a custom transport, set `InnerHandler` before the first request. To record typed calls, pass the fixture and options to `UseReprise`. Replay misses write the shared request diff to xUnit's current `ITestOutputHelper`, NUnit's test output or MSTest's `TestContext`, then throw `CassetteMissException`. [Microsoft.Extensions.AI integration](extensions-ai.md)
+Call the factory inside a running test. The returned `CassetteFixture.Path` identifies that test case's file. Call `CreateHandler` with the desired `RepriseOptions` and pass the handler to `HttpClient`. For a live recording with a custom transport, set `InnerHandler` before the first request. To record or replay typed calls, pass the fixture and options to `UseReprise`. Replay misses write the shared request diff to xUnit's current `ITestOutputHelper`, NUnit's test output or MSTest's `TestContext`, then throw `CassetteMissException`. [Microsoft.Extensions.AI integration](extensions-ai.md)
 
 The default directory is `__cassettes__` under the nearest test project. The fixture resolves the caller's source path first and searches from the assembly output if source paths are mapped or unavailable. If it cannot locate a project, the directory is relative to the assembly output. Each factory accepts a `directory` override for relocated builds and custom layouts.
 

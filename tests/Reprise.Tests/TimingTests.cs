@@ -98,6 +98,71 @@ public sealed class TimingTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ReplayTiming.Scaled(factor));
 
     [Fact]
+    public void RecordedSpeedDoesNotRoundStoredIntegerTicks()
+    {
+        // A double cannot represent every integer above 2^53. A speed of one must use
+        // the original tick count, including just above that precision boundary.
+        const long ticks = (1L << 53) + 1;
+        Assert.Equal(ticks, ReplayTiming.Recorded.GetDelay(ticks).Ticks);
+    }
+
+    [Fact]
+    public async Task TimedReplaySuppliesOneContentLength()
+    {
+        // RFC 9110 §8.6 defines Content-Length as one decimal byte count.
+        // https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6
+        using var cassette = new TestCassette();
+        var token = TestContext.Current.CancellationToken;
+        byte[] wire = "data: one\n\n"u8.ToArray();
+        using (var record = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions
+        {
+            Mode = RepriseMode.Record,
+            RecordTiming = true,
+        })
+        {
+            InnerHandler = new HandlerTests.FakeProvider((_, _) =>
+            {
+                var content = new ByteArrayContent(wire);
+                content.Headers.ContentType = new("text/event-stream");
+                content.Headers.ContentLength = 11;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            }),
+        }))
+        {
+            Assert.Equal(wire, await record.GetByteArrayAsync(Endpoint, token));
+        }
+        using var replay = new HttpClient(new RepriseHandler(cassette.Pathname, new RepriseOptions
+        {
+            Mode = RepriseMode.Replay,
+            ReplayTiming = ReplayTiming.Recorded,
+        }));
+        using var response = await replay.GetAsync(Endpoint, HttpCompletionOption.ResponseHeadersRead, token);
+        Assert.Equal(["11"], response.Content.Headers.NonValidated["Content-Length"]);
+        Assert.Equal(wire, await response.Content.ReadAsByteArrayAsync(token));
+    }
+
+    [Fact]
+    public async Task OneVirtualTimeAdvanceCanSatisfyAPauseBeyondTheTimerLimit()
+    {
+        // A .NET timer has a 4,294,967,294 ms maximum delay, shorter than 50 days.
+        // Advancing a monotonic clock by the full 50 days must release the second byte.
+        // https://learn.microsoft.com/dotnet/api/system.threading.tasks.task.delay
+        var clock = new FakeTimeProvider();
+        var pause = TimeSpan.FromDays(50);
+        using var stream = new TimedReplayStream("ab"u8.ToArray(), [new(1, 0), new(1, pause.Ticks)], ReplayTiming.Recorded, clock);
+        Assert.Equal('a', stream.ReadByte());
+        var token = TestContext.Current.CancellationToken;
+        using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var buffer = new byte[1];
+        var pending = stream.ReadAsync(buffer, readTimeout.Token).AsTask();
+        Assert.False(pending.IsCompleted);
+        clock.Advance(pause);
+        Assert.Equal(1, await pending);
+        Assert.Equal((byte)'b', buffer[0]);
+    }
+
+    [Fact]
     public async Task SyncReadsWaitOnInjectedTimerAndRejectUseAfterDisposal()
     {
         // The next byte is released by the fake clock, and only after the first byte was consumed.

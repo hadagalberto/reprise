@@ -6,6 +6,27 @@ namespace Reprise.Tests;
 
 public sealed class CrashSafetyTests
 {
+    [Fact]
+    public void CancellationDuringTheWriteLeavesThePreviousCassetteIntact()
+    {
+        // Until the rename, the candidate is temporary. Cancellation after its bytes
+        // are written must preserve the existing destination and clean up the candidate.
+        using var cassette = new TestCassette();
+        string directory = Path.GetDirectoryName(cassette.Pathname)!;
+        Directory.CreateDirectory(directory);
+        byte[] original = "{\"formatVersion\":1,\"exchanges\":[]}\n"u8.ToArray();
+        File.WriteAllBytes(cassette.Pathname, original);
+        using var cancellation = new CancellationTokenSource();
+        Assert.Throws<OperationCanceledException>(() => CassetteStore.WriteAtomically(cassette.Pathname, output =>
+        {
+            output.Write("{\n  \"formatVersion\": 1, \"exchanges\": []\n}\n"u8);
+            cancellation.Cancel();
+        }, cancellation.Token));
+
+        Assert.Equal(original, File.ReadAllBytes(cassette.Pathname));
+        Assert.Empty(Directory.GetFiles(directory, ".reprise-*.tmp"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -26,6 +47,7 @@ public sealed class CrashSafetyTests
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
             UseShellExecute = false,
+            CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
@@ -74,7 +96,7 @@ public sealed class CrashSafetyTests
         }
 
         // An orphaned temporary file cannot block the next complete write.
-        CassetteStore.Write(cassette.Pathname, []);
+        CassetteStore.Write(cassette.Pathname, [], TestContext.Current.CancellationToken);
         Assert.Empty(CassetteStore.Read(cassette.Pathname, allowMissing: false));
     }
 }
