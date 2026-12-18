@@ -54,3 +54,7 @@ Use [Microsoft.Extensions.AI integration](docs/extensions-ai.md) for typed chat 
 ## Build from source
 
 Build with the .NET 10 SDK. From the repository root, `dotnet pack -c Release` creates the packages in `artifacts/packages`, which you can use as a local package source to try unreleased changes. The manual **Pack dry run** workflow produces the same packages as workflow artifacts. Releases are published to NuGet only by the [release workflow](.github/workflows/release.yml) when a `v*` tag is pushed. [Build, test and format checks](CONTRIBUTING.md)
+
+## License
+
+MIT. See [LICENSE](LICENSE).

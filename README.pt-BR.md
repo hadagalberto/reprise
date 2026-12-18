@@ -54,3 +54,7 @@ Use a [integração com Microsoft.Extensions.AI](docs/extensions-ai.md) para cha
 ## Compilar a partir do código-fonte
 
 Use o SDK do .NET 10. Na raiz do repositório, `dotnet pack -c Release` gera os pacotes em `artifacts/packages`, que podem ser usados como fonte local de pacotes para testar mudanças ainda não publicadas. O workflow manual **Pack dry run** gera os mesmos pacotes como artefatos do workflow. As versões são publicadas no NuGet somente pelo [workflow de release](.github/workflows/release.yml), quando uma tag `v*` é enviada. [Compilação, testes e verificação de formatação](CONTRIBUTING.md)
+
+## Licença
+
+MIT. Veja [LICENSE](LICENSE).
