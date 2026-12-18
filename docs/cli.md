@@ -1,6 +1,6 @@
 # reprise CLI
 
-`Reprise.Cli` packages a local .NET tool with command name `reprise`. The repository packs it under `artifacts/packages`. From the repository root, run `dotnet run --project src/Reprise.Cli -c Release -- --help` to see the commands and options. To run a command from source, put its arguments after `--` in place of `--help`.
+The `RepriseHttp.Cli` package is a .NET tool with command name `reprise`. Install it from NuGet with `dotnet tool install --global RepriseHttp.Cli`, or as a local tool with `dotnet tool install RepriseHttp.Cli` in a directory that has a tool manifest. The package ID uses the `RepriseHttp` prefix because the `Reprise` ID on nuget.org belongs to another project. The repository also packs it under `artifacts/packages`. From the repository root, run `dotnet run --project src/Reprise.Cli -c Release -- --help` to see the commands and options. To run a command from source, put its arguments after `--` in place of `--help`.
 
 | Command | Behavior |
 | --- | --- |

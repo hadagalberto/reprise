@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Description>Test-scoped Reprise cassette fixtures for xUnit v3.</Description>
+    <!-- The Reprise ID on nuget.org belongs to another project, so the package ID is RepriseHttp.Xunit;
+         the assembly and namespace stay Reprise.Xunit. -->
+    <PackageId>RepriseHttp.Xunit</PackageId>
     <PackageReadmeFile>test-frameworks.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>

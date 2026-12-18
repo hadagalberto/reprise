@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## [Unreleased]
+
+## [0.1.0] — 2026-12-18
+
+First NuGet release. The packages are `RepriseHttp`, `RepriseHttp.Xunit`, `RepriseHttp.NUnit`, `RepriseHttp.MSTest`, `RepriseHttp.Extensions.AI` and the `RepriseHttp.Cli` tool (command `reprise`, `dotnet tool install --global RepriseHttp.Cli`).
+
+### Release
+
+- Package IDs use the `RepriseHttp` prefix because the `Reprise` ID on nuget.org belongs to another, unrelated project. Assembly names and namespaces stay `Reprise*`, so code keeps `using Reprise;`.
+- Added the `release.yml` workflow. On a `v*` tag that matches `VersionPrefix` and a dated changelog section, it builds, tests, packs and checks that exactly the six `RepriseHttp` packages exist, then pushes them with NuGet Trusted Publishing (GitHub OIDC, no stored API key) from the `nuget` environment. A 409 from nuget.org only passes if that version can be downloaded, so a reserved or foreign ID is not reported as "already exists".
+- Set the package version, authors and repository metadata. README, docs, SPEC, CONTRIBUTING, SECURITY and AGENTS now describe NuGet installation and the release workflow instead of the earlier "not published" rule.
+
+### Changes
 
 - Added a contributor guide and verified README examples, CLI commands and configuration documentation against the implementation.
 - Made CLI processing errors identify the failing input or option without echoing parser data. Usage-report overflow now fails before printing a partial report.

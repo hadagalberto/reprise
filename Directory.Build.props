@@ -11,5 +11,13 @@
     <NuGetAudit>true</NuGetAudit>
     <NuGetAuditMode>all</NuGetAuditMode>
     <PackageOutputPath>$(MSBuildThisFileDirectory)artifacts/packages</PackageOutputPath>
+    <!-- Package metadata. CI packs the packages as artifacts; only the release workflow
+         (.github/workflows/release.yml) pushes them to NuGet, on a v<VersionPrefix> tag. -->
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <Authors>Hadagalberto Junior</Authors>
+    <PackageProjectUrl>https://github.com/hadagalberto/reprise</PackageProjectUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/hadagalberto/reprise</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
   </PropertyGroup>
 </Project>

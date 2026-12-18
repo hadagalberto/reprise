@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Description>Record and replay Microsoft.Extensions.AI chat and embedding calls.</Description>
+    <!-- The Reprise ID on nuget.org belongs to another project, so the package ID is RepriseHttp.Extensions.AI;
+         the assembly and namespace stay Reprise.Extensions.AI. -->
+    <PackageId>RepriseHttp.Extensions.AI</PackageId>
     <PackageReadmeFile>extensions-ai.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>

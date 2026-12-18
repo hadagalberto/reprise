@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Description>Test-scoped Reprise cassette fixtures for MSTest.</Description>
+    <!-- The Reprise ID on nuget.org belongs to another project, so the package ID is RepriseHttp.MSTest;
+         the assembly and namespace stay Reprise.MSTest. -->
+    <PackageId>RepriseHttp.MSTest</PackageId>
     <PackageReadmeFile>test-frameworks.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>

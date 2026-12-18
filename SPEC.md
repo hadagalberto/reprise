@@ -4,7 +4,7 @@
 
 Tests for code that calls LLM APIs are slow, flaky, cost money and need secrets in CI. `Reprise` records real HTTP exchanges with LLM providers once into human-readable "cassettes", then replays them deterministically, including streamed (SSE / NDJSON) responses, so tests run offline, free and fast. It works below every SDK (it is an `HttpMessageHandler`) and also offers first-class helpers for `Microsoft.Extensions.AI` (`IChatClient`, `IEmbeddingGenerator`).
 
-Libraries: `Reprise` (core), `Reprise.Extensions.AI`, `Reprise.Xunit` (xunit v3), `Reprise.NUnit`, `Reprise.MSTest`. Plus a `reprise` CLI (dotnet tool, not published) for inspecting and editing cassettes.
+Libraries: `Reprise` (core), `Reprise.Extensions.AI`, `Reprise.Xunit` (xunit v3), `Reprise.NUnit`, `Reprise.MSTest`. Plus a `reprise` CLI (dotnet tool) for inspecting and editing cassettes. On NuGet the packages use the `RepriseHttp` ID prefix (`RepriseHttp`, `RepriseHttp.Extensions.AI`, `RepriseHttp.Xunit`, `RepriseHttp.NUnit`, `RepriseHttp.MSTest`, `RepriseHttp.Cli`) because the `Reprise` ID on nuget.org belongs to another project; assembly names and namespaces stay `Reprise*`.
 
 ## Core
 
@@ -78,15 +78,15 @@ Atomic replacement uses a writer callback internally so a test child process can
 
 Responses with status 205 are recorded at headers because HTTP defines no content for that status. An unsuccessful body read or save ends the recording attempt, including when an OpenAI terminal frame was already seen, so disposal cannot commit an exchange whose read or write failed. The v1 reader validates HTTP method tokens, version syntax and structured stream entries so malformed manually edited recordings fail at load time. The cassette version remains 1. [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html)
 
-CI enforces the 90% line coverage gate on all three operating systems. The Linux Native AOT job compiles and runs a separate public API consumer with reflection-based JSON disabled. It checks redaction, cassette persistence, matching and exact SSE replay bytes against a synthetic provider. The initial API surface is baselined for all five libraries. The separate pack workflow is manual and only has a dry-run path, which retains packages as workflow artifacts.
+CI enforces the 90% line coverage gate on all three operating systems. The Linux Native AOT job compiles and runs a separate public API consumer with reflection-based JSON disabled. It checks redaction, cassette persistence, matching and exact SSE replay bytes against a synthetic provider. The initial API surface is baselined for all five libraries. The separate pack workflow is manual and only has a dry-run path, which retains packages as workflow artifacts. The release workflow publishes to NuGet on a `v*` tag.
 
 ## Quality bar
 
 - net10.0, nullable, warnings as errors, analyzers, PublicApiAnalyzers, SourceLink, deterministic; trimming/AOT-compatible core (`IsAotCompatible=true`, no reflection-based JSON: System.Text.Json source generation) proven by an AOT publish smoke test in CI on Linux.
 - Tests: xunit v3, FsCheck property tests (SSE round-trip, matcher normalisation, redaction never leaks), adversarial tests for every security claim, interop tests with the official SDKs, coverage ≥ 90 % lines (coverlet, enforced in CI).
-- CI (GitHub Actions): ubuntu, windows, macos; build, format check, tests, coverage gate, pack (artifacts only, never pushed), AOT smoke.
+- CI (GitHub Actions): ubuntu, windows, macos; build, format check, tests, coverage gate, pack (artifacts only, never pushed from CI), AOT smoke.
 - Docs: README (en) + README.pt-BR.md, docs/ for cassette format, matching, redaction (with limitations), providers, test frameworks, CLI, CHANGELOG. Every README code sample compiled and run by a test.
-- Nothing published to NuGet. A release workflow may exist but only `workflow_dispatch` with dry run by default.
+- Published to NuGet only by `.github/workflows/release.yml` on a `v*` tag that matches `VersionPrefix`, with NuGet Trusted Publishing (GitHub OIDC, no stored API key) from the `nuget` environment (owner decision, 2026-12; this replaces the original "nothing published to NuGet" rule).
 
 ## Review 2026-12 decisions
 

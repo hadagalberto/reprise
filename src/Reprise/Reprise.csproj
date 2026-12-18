@@ -6,6 +6,9 @@
     <IsAotCompatible>true</IsAotCompatible>
     <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
     <Description>Record and replay HTTP exchanges in .NET tests.</Description>
+    <!-- The Reprise ID on nuget.org belongs to another project, so the package ID is RepriseHttp;
+         the assembly and namespace stay Reprise. -->
+    <PackageId>RepriseHttp</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>

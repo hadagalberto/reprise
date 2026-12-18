@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Reprise has no published release yet. Security fixes go to the `main` branch only.
+Security fixes go to the `main` branch and ship in the next NuGet release of the `RepriseHttp` packages.
 
 ## What to report
 

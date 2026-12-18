@@ -1,0 +1,147 @@
+name: Release
+
+# Publishes the RepriseHttp packages to nuget.org when a v* tag is pushed.
+#
+# The NuGet ID "Reprise" belongs to another project, so every package uses the "RepriseHttp"
+# prefix (RepriseHttp, RepriseHttp.Xunit, RepriseHttp.NUnit, RepriseHttp.MSTest,
+# RepriseHttp.Extensions.AI and the RepriseHttp.Cli tool). Assemblies and namespaces stay Reprise.
+#
+# The tag must equal v<VersionPrefix> from Directory.Build.props, and CHANGELOG.md must have a
+# dated "## [x.y.z] — YYYY-MM-DD" section for it. The pack job builds, tests, packs and checks
+# that exactly the expected packages were produced. The publish job pushes them with NuGet
+# Trusted Publishing: NuGet/login exchanges a GitHub OIDC token for a short-lived API key, so no
+# NuGet secret is stored. The nuget.org policy trusts this repository, this workflow file and the
+# "nuget" environment, which only v* tags can deploy to.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Check tag, version and changelog
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          prefix="$(sed -n 's:.*<VersionPrefix>\(.*\)</VersionPrefix>.*:\1:p' Directory.Build.props)"
+          if [ -z "$prefix" ] || [ "$TAG" != "v$prefix" ]; then
+            echo "::error::Tag $TAG does not match VersionPrefix $prefix (expected v$prefix)" >&2
+            exit 1
+          fi
+          if ! grep -Eq "^## \[$prefix\] — [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no dated section for $prefix" >&2
+            exit 1
+          fi
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build (warnings as errors)
+        run: dotnet build -warnaserror -c Release --no-restore
+
+      - name: Test
+        run: dotnet test -c Release --no-build
+
+      - name: Pack
+        run: dotnet pack -c Release --no-build -o artifacts/release
+
+      # Only the RepriseHttp IDs may be pushed. A package under another ID (for example the
+      # "Reprise" ID owned by another project) fails the release here instead of at nuget.org.
+      - name: Check packages
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          expected="RepriseHttp RepriseHttp.Cli RepriseHttp.Extensions.AI RepriseHttp.MSTest RepriseHttp.NUnit RepriseHttp.Xunit"
+          for id in $expected; do
+            if [ ! -f "artifacts/release/$id.$version.nupkg" ]; then
+              echo "::error::Missing package $id.$version.nupkg" >&2
+              exit 1
+            fi
+          done
+          actual="$(cd artifacts/release && ls *.nupkg | sort | tr '\n' ' ')"
+          wanted="$(for id in $expected; do echo "$id.$version.nupkg"; done | sort | tr '\n' ' ')"
+          if [ "$actual" != "$wanted" ]; then
+            echo "::error::Unexpected packages: $actual (expected $wanted)" >&2
+            exit 1
+          fi
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: reprise-packages
+          path: artifacts/release/*.nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: pack
+    runs-on: ubuntu-latest
+    environment: nuget
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v7
+        with:
+          name: reprise-packages
+          path: artifacts/release
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Log in to nuget.org (Trusted Publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: hadagalberto
+
+      # --skip-duplicate reports every 409 as "already exists", including an ID that is reserved
+      # by or belongs to another owner, so a 409 only passes when that version can really be
+      # downloaded from nuget.org.
+      - name: Push to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          failed=0
+          for package in artifacts/release/*.nupkg; do
+            id=$(basename "$package" ".$version.nupkg")
+            if ! output=$(dotnet nuget push "$package" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate 2>&1); then
+              echo "$output"
+              exit 1
+            fi
+            echo "$output"
+            if printf '%s' "$output" | grep -q 'Conflict'; then
+              lower=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+              if curl -sf -o /dev/null "https://api.nuget.org/v3-flatcontainer/$lower/$version/$lower.$version.nupkg"; then
+                echo "$id $version is already on nuget.org"
+              else
+                echo "::error::nuget.org answered 409 for $id $version, but that version is not on nuget.org: the ID is reserved or owned by another account (or the version is still being validated)" >&2
+                failed=1
+              fi
+            fi
+          done
+          exit "$failed"
