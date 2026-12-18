@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [1.0.0] — 2026-12-18
+## [0.1.0] — 2026-12-18
 
 First NuGet release. The packages are `RepriseHttp`, `RepriseHttp.Xunit`, `RepriseHttp.NUnit`, `RepriseHttp.MSTest`, `RepriseHttp.Extensions.AI` and the `RepriseHttp.Cli` tool (command `reprise`, `dotnet tool install --global RepriseHttp.Cli`).
 
