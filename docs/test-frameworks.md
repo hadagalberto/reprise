@@ -1,10 +1,12 @@
 # Test framework fixtures
 
+Install the package for your framework from NuGet, for example `dotnet add package RepriseHttp.Xunit`. The package IDs use the `RepriseHttp` prefix because the `Reprise` ID on nuget.org belongs to another project; the namespaces stay `Reprise.Xunit`, `Reprise.NUnit` and `Reprise.MSTest`.
+
 | Framework | Package | Factory |
 | --- | --- | --- |
-| xUnit v3 | `Reprise.Xunit` | `Reprise.Xunit.Cassette.ForCurrentTest` |
-| NUnit 5 | `Reprise.NUnit` | `Reprise.NUnit.Cassette.ForCurrentTest` |
-| MSTest | `Reprise.MSTest` | `Reprise.MSTest.Cassette.ForCurrentTest`, with the current `TestContext` as the first argument |
+| xUnit v3 | `RepriseHttp.Xunit` | `Reprise.Xunit.Cassette.ForCurrentTest` |
+| NUnit 5 | `RepriseHttp.NUnit` | `Reprise.NUnit.Cassette.ForCurrentTest` |
+| MSTest | `RepriseHttp.MSTest` | `Reprise.MSTest.Cassette.ForCurrentTest`, with the current `TestContext` as the first argument |
 
 Call the factory inside a running test. The returned `CassetteFixture.Path` identifies that test case's file. Call `CreateHandler` with the desired `RepriseOptions` and pass the handler to `HttpClient`. For a live recording with a custom transport, set `InnerHandler` before the first request. To record or replay typed calls, pass the fixture and options to `UseReprise`. Replay misses write the shared request diff to xUnit's current `ITestOutputHelper`, NUnit's test output or MSTest's `TestContext`, then throw `CassetteMissException`. [Microsoft.Extensions.AI integration](extensions-ai.md)
 

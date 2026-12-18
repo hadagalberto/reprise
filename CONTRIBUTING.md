@@ -12,7 +12,7 @@ Use Git and the .NET 10 SDK on Linux, Windows or macOS. `global.json` sets the m
 
 To run only the xUnit host, use `dotnet test --project tests/Reprise.Tests/Reprise.Tests.csproj -c Release --no-build`. CI runs each host with the coverage collector and checks merged line coverage of at least 90% for each shipped project. It also runs the Native AOT smoke executable on Linux. [CI workflow](.github/workflows/ci.yml)
 
-You can build packages for local use with `dotnet pack -c Release --no-build` after the Release build. The packages go to `artifacts/packages`.
+You can build packages for local use with `dotnet pack -c Release --no-build` after the Release build. The packages go to `artifacts/packages`. Packages are published to NuGet only by the [release workflow](.github/workflows/release.yml) when the maintainer pushes a `v*` tag that matches `VersionPrefix` in `Directory.Build.props`; do not publish by hand. The package IDs use the `RepriseHttp` prefix, while assemblies and namespaces stay `Reprise*`.
 
 ## Project layout
 
@@ -21,7 +21,7 @@ You can build packages for local use with `dotnet pack -c Release --no-build` af
 | `src/Reprise/` | HTTP handler, cassette format, matching, redaction and stream replay |
 | `src/Reprise.Extensions.AI/` | Typed chat and embedding integration |
 | `src/Reprise.Xunit/`, `src/Reprise.NUnit/`, `src/Reprise.MSTest/` | Per-test cassette fixtures |
-| `src/Reprise.Cli/` | Local `reprise` tool |
+| `src/Reprise.Cli/` | `reprise` .NET tool (`RepriseHttp.Cli` package) |
 | `tests/` | Test hosts, synthetic provider fixtures, atomic-write probe and Native AOT smoke app |
 | `schema/`, `docs/`, `eng/` | Cassette schema, user documentation and coverage checks |
 

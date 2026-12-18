@@ -4,6 +4,9 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>reprise</ToolCommandName>
     <Description>Inspect and maintain Reprise cassettes.</Description>
+    <!-- The Reprise ID on nuget.org belongs to another project, so the package ID is RepriseHttp.Cli;
+         the assembly and namespace stay Reprise.Cli. -->
+    <PackageId>RepriseHttp.Cli</PackageId>
     <PackageReadmeFile>cli.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
